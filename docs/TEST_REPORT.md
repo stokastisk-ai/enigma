@@ -1,16 +1,21 @@
-# Test report — Firebase Spark migration (2026-11-29)
+# Test report — public sign-up on Firebase Spark (2026-11-29)
+
+Classification: VERIFIED = observed in this run; NOT_RUN = not executed (no claim made).
 
 | Suite | Result | Where |
 |---|---|---|
-| Firestore Security Rules (Emulator Suite, `demo-enigma`) | **25/25 pass** | `firebase/tests/rules.test.mjs` |
-| Connector ↔ Auth + Firestore emulators (production rules) | **8/8 pass** — register/claim/stream/complete with verified hash, 4-way concurrent claim (1 winner), stale-worker fencing (incl. raw rules attempt), gap/duplicate, cancel + partial text, duplicate telemetry, revocation, unbound identity | `tests/firebase_emulator/` |
-| Python (local FastAPI, connector, SQL, notebooks) | **367 passed, 4 skipped** | `pytest --ignore=tests/firebase_emulator` |
-| Web | typecheck ✔ · eslint ✔ · unit **8/8** · static export **15 routes** | `apps/web` |
-| Live Hosting | 13 routes 200 on direct load, unknown → 404; CSP/HSTS/XFO/nosniff; pages `no-cache`, assets `immutable` | https://engima-60fb0.web.app |
-| Live Firestore, unauthenticated | reads/list of workspaces, users, runtimeIdentities, slugs → **403** | REST with the public API key |
-| Data migration | 60/60 documents verified, idempotent re-run identical | owner-only report |
-| Stokastisk repo | 269 passed, 13 skipped, 2 xfailed; wheel 38,057,515 B / sha256 `fe80d7c3…0b3e` re-verified from Hugging Face | — |
+| Firestore Security Rules (Emulator Suite, `demo-enigma`) | **VERIFIED 37/37** (25 existing + 12 adversarial public sign-up: privileged/malformed/oversized profiles, A→B profile writes, unverified / anonymous / custom-token / runtime identities signing up, duplicate onboarding, joining existing workspaces, cross-tenant reads + collection-group queries, shared-runtime job submission, runtime cap, daily job cap, stale tokens, lease takeover, disabled accounts) | `firebase/tests/rules.test.mjs` |
+| Connector ↔ Auth + Firestore emulators (production rules) | **VERIFIED 8/8** | `tests/firebase_emulator/` |
+| Browser (Chrome) ↔ Auth + Firestore emulators | **VERIFIED 15/15**: homepage links, direct loads of 13 routes, email sign-up → verification → onboarding → reload → sign-out, idempotent onboarding, unverified users blocked, no account enumeration (sign-in + reset), neutral duplicate sign-up, Google sign-up, confirm-then-link for an existing address, trusted-provider auto-link to the same uid, Account → link GitHub, disabled accounts, cross-tenant REST with a real ID token, runtime creation, axe (dark/light), mobile width | `apps/web/e2e/` |
+| Python (local FastAPI, connector, SQL, notebooks) | **VERIFIED 367 passed, 4 skipped** (one earlier run had a timing flake in two NVML-probe thread tests; 3 re-runs clean) | `pytest --ignore=tests/firebase_emulator` |
+| Web | typecheck ✔ · eslint ✔ · unit **15/15** · static export **16 routes** · build guards reject invalid provider lists and emulator mode outside `demo-*` | `apps/web` |
+| Live production Security Rules (throwaway `*.invalid` accounts, deleted afterwards) | **VERIFIED 18/18**: unverified → 403; privileged/foreign profile → 403; self-service profile 200, duplicate 409; onboarding batch 200; second workspace 403; tenant B → A 403; new user → migrated workspace read/join 403; list users / runtimeIdentities 403; self-raise limits 403; uncounted runtime 403, counted runtime 200; unauthenticated 403 | owner-only script |
+| Live Hosting | all routes 200 on direct load, unknown → 404; CSP/HSTS/XFO/COOP headers; Google and GitHub pop-ups reach the providers' sign-in pages for this app; browser contacts only Firebase/Google hosts | https://engima-60fb0.web.app |
+| Legacy Auth import | **VERIFIED**: Better Auth scrypt (N=16384, r=16, p=1, dkLen=64, hex-string salt, NFKC) imports as STANDARD_SCRYPT — proven live with throwaway users (right password accepted, wrong rejected); 3 users imported with their original UIDs, profiles and 2 owner memberships intact | owner-only report |
 
-**Not run yet (no claims made):** live sign-in / sign-out / verification / password reset (Firebase Auth not initialised in the console),
-live authorised user reads/writes, browser end-to-end tests (the legacy BFF Playwright suite was removed; an emulator-based suite is pending),
-Kaggle notebooks 01/02/03 (GPU acceptance requires a real Kaggle 2×T4 session run by the owner). Synthetic data appears only inside isolated tests.
+**Emulator limits (stated, not hidden):** the Auth emulator's fake IdP always asserts `email_verified: true` and rejects GitHub
+credential linking, so the confirm-then-link path is driven with Google and an `email_verified: false` patch; email-less GitHub accounts
+cannot be produced. Emulated OAuth proves the app logic, not the live provider configuration.
+
+**NOT_RUN (needs the owner):** a real sign-in by each legacy user with their existing password; a real Google and GitHub sign-in and
+link on production; delivery of verification / reset emails to a real inbox; Kaggle notebooks 01/02/03 on 2×T4 (GPU acceptance).
