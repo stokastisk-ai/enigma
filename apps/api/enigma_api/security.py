@@ -2,10 +2,9 @@
 
 * Runtime plane: ``Authorization: Bearer enig_rt_<8-char prefix>_<secret>``. Only sha256(secret) is stored.
   A token resolves to exactly one runtime (and therefore one workspace + project); nothing in a request body can widen that.
-* User plane: exactly ONE configured provider. ``cognito``: an Amazon Cognito user-pool JWT (RS256, issuer pinned to the pool, token_use and
-  app client enforced). ``neon`` (rollback path only): a Neon Managed Better Auth JWT (EdDSA, issuer and audience = the Auth URL origin).
-  A token of the other provider's algorithm is refused. Every other algorithm is refused.
-  A dev-only HS256 mode exists for the local mock E2E; Settings.validate_for_startup() forbids it in production / on Railway.
+* User plane: Firebase Authentication ID tokens (RS256; issuer https://securetoken.google.com/<project> and audience <project> pinned; verified
+  e-mail required). Every other algorithm is refused. A dev-only HS256 mode exists for local tests; validate_for_startup() forbids it in production.
+  This FastAPI app is a LOCAL compatibility interface: production (Firebase Spark) has no Python server.
 """
 from __future__ import annotations
 
@@ -88,8 +87,8 @@ def verify_runtime_token(store: Any, token: str, now: datetime | None = None) ->
 # ---------------------------------------------------------------- user tokens
 @dataclass(frozen=True)
 class UserIdentity:
-    user_id: str          # namespaced subject: Cognito `cognito:<sub>`, Neon `neon:<sub>`; dev tokens use their own `sub`
-    auth: str             # "cognito" | "neon" | "dev"
+    user_id: str          # Firebase UID (dev tokens use their own `sub`)
+    auth: str             # "firebase" | "dev"
 
 
 KeyResolver = Callable[[str], Any]   # token -> signing key (injectable for tests)
@@ -118,8 +117,9 @@ class JwksCache:
     """
 
     def __init__(self, url: str, fetch: Callable[[str], dict] | None = None, clock: Callable[[], float] | None = None,
-                 min_refresh_s: float = 300.0, ttl_s: float = 3600.0):
+                 min_refresh_s: float = 300.0, ttl_s: float = 3600.0, allow_private_http: bool = False):
         import time as _t
+        self.allow_private_http = allow_private_http
         self.url, self._fetch, self._clock = url, fetch or self._default_fetch, clock or _t.monotonic
         self.min_refresh_s, self.ttl_s = min_refresh_s, ttl_s
         self._keys: dict[str, Any] = {}
@@ -127,13 +127,16 @@ class JwksCache:
         self._last_success: float | None = None
         self.fetches = 0                                                  # observable for tests / diagnostics
 
-    @staticmethod
-    def _default_fetch(url: str) -> dict:
+    def _default_fetch(self, url: str) -> dict:
         import json
         import urllib.request
-        if not url.startswith("https://"):
-            raise OSError("JWKS URL must be https")
-        with urllib.request.urlopen(url, timeout=2.0) as r:               # noqa: S310  (https enforced above; URL built from validated settings)
+        from urllib.parse import urlparse
+        u = urlparse(url)
+        private_http = self.allow_private_http and u.scheme == "http" and bool(re.fullmatch(r"[a-z][a-z0-9-]{0,62}", u.hostname or ""))
+        if u.scheme != "https" and not private_http:
+            raise OSError("JWKS URL must be https (or http to a private single-label container host when explicitly allowed)")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # never route key fetches through an ambient proxy
+        with opener.open(url, timeout=2.0) as r:                          # noqa: S310  (scheme/host validated above; URL from validated settings)
             return json.loads(r.read(262144))
 
     def _load(self, doc: dict) -> dict[str, Any]:
@@ -168,54 +171,26 @@ class UserVerifier:
         self.s = settings
         self._resolver = key_resolver
         self._jwks_fetch, self._clock = jwks_fetch, clock
-        self._neon_keys: JwksCache | None = None
-        self._cognito_keys: JwksCache | None = None
+        self._fb_keys: JwksCache | None = None
 
-    def _verify_cognito(self, token: str) -> "UserIdentity":
-        """Cognito user-pool JWT: RS256 only, issuer pinned to the configured pool, exp/iat/sub required, ``token_use`` must be the configured one, and
-        the app client must be ours (access tokens carry ``client_id``, id tokens carry ``aud``). A token for another pool or client is refused.
-        Cognito marks an account usable only after e-mail verification (auto-verified attribute = email), so no separate claim is trusted here."""
+    def _verify_firebase(self, token: str) -> "UserIdentity":
+        """Firebase ID token: RS256 only, `iss` = https://securetoken.google.com/<project>, `aud` = <project>, exp/iat/sub required, auth_time in the
+        past, verified e-mail required. The subject is the Firebase UID (the same id Firestore documents use)."""
         unauthorized = ApiError(401, "unauthorized", "authentication required", headers={"www-authenticate": "Bearer"})
         s = self.s
-        if not (s.cognito_issuer and s.cognito_app_client_id):
+        if not s.firebase_issuer:
             raise unauthorized
         if self._resolver:
             key = self._resolver(token)
         else:
-            if self._cognito_keys is None:
-                self._cognito_keys = JwksCache(s.cognito_jwks_url, self._jwks_fetch, self._clock)
-            key = self._cognito_keys.key_for(jwt.get_unverified_header(token).get("kid"))
-        claims = jwt.decode(token, key, algorithms=["RS256"], issuer=s.cognito_issuer,
-                            options={"require": ["exp", "iat", "sub", "iss"], "verify_aud": False})
-        if claims.get("token_use") != s.cognito_token_use:
+            if self._fb_keys is None:
+                self._fb_keys = JwksCache(s.firebase_jwks_url, self._jwks_fetch, self._clock)
+            key = self._fb_keys.key_for(jwt.get_unverified_header(token).get("kid"))
+        claims = jwt.decode(token, key, algorithms=["RS256"], issuer=s.firebase_issuer, audience=s.firebase_project_id,
+                            options={"require": ["exp", "iat", "sub", "iss", "aud", "auth_time"]})
+        if claims.get("email_verified") is not True:
             raise unauthorized
-        client = claims.get("aud") if s.cognito_token_use == "id" else claims.get("client_id")
-        if client != s.cognito_app_client_id:
-            raise unauthorized
-        return UserIdentity(f"cognito:{_valid_subject(claims['sub'])}", "cognito")
-
-    def _verify_neon(self, token: str) -> "UserIdentity":
-        """Neon Managed Better Auth JWT: EdDSA (Ed25519), 15-minute expiry. `iss` AND `aud` must equal the origin of the configured Auth URL, so a token from
-        any other Neon project/branch is refused. A banned account, or (by default) an account whose e-mail is not verified, is refused. The `sub` is
-        namespaced as `neon:<sub>` so it cannot collide with a dev identity (no e-mail based linking)."""
-        unauthorized = ApiError(401, "unauthorized", "authentication required", headers={"www-authenticate": "Bearer"})
-        s = self.s
-        origin = s.neon_origin
-        if not origin:
-            raise unauthorized
-        if self._resolver:
-            key = self._resolver(token)
-        else:
-            if self._neon_keys is None:
-                self._neon_keys = JwksCache(s.neon_jwks_url, self._jwks_fetch, self._clock)
-            key = self._neon_keys.key_for(jwt.get_unverified_header(token).get("kid"))
-        claims = jwt.decode(token, key, algorithms=["EdDSA"], issuer=origin, audience=origin,
-                            options={"require": ["exp", "iat", "sub", "iss", "aud"]})
-        if claims.get("banned") is True:
-            raise unauthorized
-        if s.neon_require_verified_email and claims.get("emailVerified") is not True:
-            raise unauthorized
-        return UserIdentity(f"neon:{_valid_subject(claims['sub'])}", "neon")
+        return UserIdentity(_valid_subject(claims["sub"]), "firebase")
 
     def verify(self, token: str) -> UserIdentity:
         unauthorized = ApiError(401, "unauthorized", "authentication required", headers={"www-authenticate": "Bearer"})
@@ -232,10 +207,8 @@ class UserVerifier:
                     raise unauthorized
                 claims = jwt.decode(token, self.s.dev_jwt_secret, algorithms=["HS256"], audience="enigma-dev", options={"require": ["exp", "sub"]})
                 return UserIdentity(str(claims["sub"]), "dev")
-            if alg == "RS256" and self.s.auth_provider == "cognito":
-                return self._verify_cognito(token)
-            if alg == "EdDSA" and self.s.auth_provider == "neon":
-                return self._verify_neon(token)
+            if alg == "RS256" and self.s.auth_provider == "firebase":
+                return self._verify_firebase(token)
             raise unauthorized
         except ApiError:
             raise

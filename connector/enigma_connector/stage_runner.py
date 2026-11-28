@@ -184,16 +184,23 @@ def run_stage(stage: str, *, api_url: str = "", token_getter: Callable[[], str] 
     mk = markers if markers is not None else MarkerLog(Path(workdir) / "markers.jsonl", echo=echo)
     mk.mark("stage_begin", stage=stage, dir=out_dir.name)
     pkg_parent = str(Path(__file__).resolve().parents[1])                                   # the child must import THIS connector code, not whatever is on its default path
-    env = {**os.environ, "ENIGMA_VLLM_URL": vllm_url, "ENIGMA_MODE": mode, "ENIGMA_INSTANCE": f"diag-{uuid.uuid4().hex[:10]}",
-           "ENIGMA_CLAIM_POLL_S": "1", "ENIGMA_CLAIM_POLL_IDLE_S": "5", "ENIGMA_CLAIM_HOT_WINDOW_S": "30", "ENIGMA_HEARTBEAT_S": "10",
-           **(python_env or {})}
+    env = {**os.environ, "ENIGMA_VLLM_URL": vllm_url, "ENIGMA_MODE": mode, "ENIGMA_INSTANCE": f"diag-{uuid.uuid4().hex[:10]}", **(python_env or {})}
+    http_cadence = {"ENIGMA_CLAIM_POLL_S": "1", "ENIGMA_CLAIM_POLL_IDLE_S": "5", "ENIGMA_CLAIM_HOT_WINDOW_S": "30", "ENIGMA_HEARTBEAT_S": "10"}
     env["PYTHONPATH"] = os.pathsep.join(x for x in (pkg_parent, env.get("PYTHONPATH", "")) if x)
     if needs_net:
-        if not api_url or token_getter is None:
-            raise ValueError(f"stage {stage!r} talks to Enigma: api_url and token_getter are required")
-        env["ENIGMA_API_URL"] = api_url
+        if token_getter is None:
+            raise ValueError(f"stage {stage!r} talks to Enigma: token_getter is required")
         mk.mark("before_secret_retrieval", stage=stage)
         env["ENIGMA_RUNTIME_TOKEN"] = token_getter().strip()                          # lives in this env dict only until the child has been spawned
+        if env["ENIGMA_RUNTIME_TOKEN"].startswith("efb1."):
+            if api_url:
+                env["ENIGMA_API_URL"] = api_url                                       # Firebase: optional (defaults to Firestore); quota-safe cadence from config
+        else:
+            if not api_url:
+                raise ValueError(f"stage {stage!r} with a legacy HTTP token needs api_url (local FastAPI only)")
+            env["ENIGMA_API_URL"] = api_url
+            for k, v in http_cadence.items():
+                env.setdefault(k, v)
         mk.mark("after_secret_retrieval", stage=stage, secret_present=bool(env["ENIGMA_RUNTIME_TOKEN"]))   # presence only: never the value or its length
     if model:
         env["ENIGMA_SERVED_MODEL"] = model

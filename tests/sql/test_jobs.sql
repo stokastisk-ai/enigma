@@ -196,8 +196,8 @@ reset role;
 reset role;
 select zz_check('enigma_app is not superuser and cannot bypass RLS',
   (select not rolsuper and not rolbypassrls and not rolcreatedb and not rolcreaterole and not rolcanlogin from pg_roles where rolname = 'enigma_app'));
-select zz_check('no RLS/auth/realtime objects leaked into the portable schema',
-  not exists (select 1 from pg_policies) and not exists (select 1 from pg_namespace where nspname in ('auth','realtime')));
+select zz_check('no RLS policies or realtime schema in the portable schema',
+  not exists (select 1 from pg_policies) and not exists (select 1 from pg_namespace where nspname = 'realtime'));
 select zz_check('PUBLIC has no EXECUTE on any enigma_ function',
   not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
                where n.nspname = 'public' and p.proname like 'enigma\_%' and has_function_privilege('public', p.oid, 'execute')));

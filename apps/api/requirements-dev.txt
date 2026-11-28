@@ -1,5 +1,5 @@
 -r requirements.txt
 pytest==9.1.1
-
-# DynamoDB store tests: in-process emulator (moto), no AWS account or network
-moto[dynamodb]==5.2.5
+# local PostgreSQL store (development / contract tests only; production data lives in Cloud Firestore)
+psycopg[binary]==3.3.9
+uvicorn==0.54.0

@@ -8,16 +8,14 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test:unit": "node --test lib/session.test.ts lib/server/public-paths.test.ts lib/server/page-guard.test.ts lib/server/hosted-env.test.ts lib/server/neon-auth.test.ts lib/server/rate-limit.test.ts lib/server/password-policy.test.ts lib/server/neon-errors.test.ts lib/server/origin.test.ts lib/server/retry.test.ts lib/software.test.ts",
-    "test:e2e": "npm run build:e2e && playwright test",
-    "gen:api": "openapi-typescript ../../packages/contracts/openapi.json -o ../../packages/contracts/src/api.d.ts",
-    "build:e2e": "ENIGMA_DIST_DIR=.next-e2e ENIGMA_NEON_AUTH= next build"
+    "test:unit": "node --test lib/session.test.ts lib/software.test.ts lib/firebase/series.test.ts",
+    "gen:api": "openapi-typescript ../../packages/contracts/openapi.json -o ../../packages/contracts/src/api.d.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
-    "@neon/auth": "0.8.2",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
+    "firebase": "13.3.0",
     "lucide-react": "^1.77.0",
     "next": "16.4.6",
     "next-themes": "^0.4.6",
@@ -29,8 +27,6 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@axe-core/playwright": "^4.14.0",
-    "@playwright/test": "^1.65.1",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
     "@types/react": "^19",

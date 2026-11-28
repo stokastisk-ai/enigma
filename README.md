@@ -1,28 +1,30 @@
 # Enigma
 
-Authenticated LLM chat + GPU/vLLM observability console for a self-hosted [Stokastisk](https://github.com/stokastisk-ai/stokastisk) (vLLM 0.25.1) runtime. **All inference runs on a user-launched Kaggle 2× T4 notebook**; the cloud side is a CPU-only control plane that stores jobs, chat history and measured telemetry. The Kaggle connector only makes outbound HTTPS calls, so nothing on the GPU host is exposed.
+Authenticated LLM chat + GPU/vLLM observability console for a self-hosted [Stokastisk](https://github.com/stokastisk-ai/stokastisk) (vLLM 0.25.1) runtime. **All inference runs on a user-launched Kaggle 2× T4 notebook.** Production runs entirely on the **Firebase Spark (no-cost) plan**: a static Next.js console on Firebase Hosting, Firebase Authentication, Cloud Firestore and Security Rules. There is no hosted Python server; the Kaggle connector talks to Firestore over outbound HTTPS with a dedicated, revocable runtime identity, so nothing on the GPU host is exposed.
 
 ```
-apps/web            Next.js 16 / React 19 App Router, shadcn/ui, Recharts (authenticated BFF at /api/enigma/*)
-apps/api            FastAPI (Python 3.13) control plane, no GPU libraries
-connector/          enigma_connector: GPU-host connector (stdlib urllib + nvidia-ml-py + prometheus_client)
-db/migrations       portable PostgreSQL schema + atomic job functions (the production store)
-packages/contracts  generated OpenAPI + TypeScript types
-tests/              pytest (API, connector, SQL), docs/ architecture, security, deployment
+apps/web            Next.js 16.4.6 / React 19.3.0 static export (output: 'export'), shadcn/ui, Recharts, Firebase JS SDK
+firebase/           firestore.rules (production authorisation), firestore.indexes.json, Security Rules tests (Emulator Suite)
+connector/          enigma_connector: GPU-host connector (stdlib urllib + nvidia-ml-py + prometheus_client); Firebase backend in firebase.py
+apps/api            FastAPI (Python 3.13): LOCAL development / compatibility interface only (never deployed on Spark)
+db/migrations       portable PostgreSQL schema used by the local FastAPI store and contract tests
+scripts/            trusted local admin CLI, PostgreSQL -> Firestore migration, Kaggle notebook generator
+docs/kaggle/        the three canonical Kaggle notebooks (generated)
 ```
 
-## Hosting
-Railway: `apps/web/Dockerfile` (Next.js standalone) and `apps/api/Dockerfile` (uvicorn), built from the repository root. Data is stored in Neon serverless PostgreSQL (no database runs on Railway) and sign-in is Neon Managed Better Auth. Both app services use Railway Serverless and sleep when idle. A daily GitHub Actions job prunes old telemetry (`.github/workflows/retention.yml`). See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+## Production (Firebase Spark)
+Console: https://engima-60fb0.web.app · Architecture: [docs/FIREBASE.md](docs/FIREBASE.md) · Deploy: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
 
-## Local quick start (mock data, no credentials, CPU only)
+## Local development
 ```bash
 python3.13 -m pip install -r apps/api/requirements-dev.txt nvidia-ml-py prometheus_client   # no venv/uv by policy
-python3.13 -m pytest                       # API, connector, SQL on a throwaway local PostgreSQL, governance
-python3.13 scripts/smoke_e2e.py            # API + mock connector + one chat, all labelled synthetic
-cd apps/web && npm ci && npm run typecheck && npm run lint && npm run test:unit && npm run test:e2e   # mock-mode browser tests (needs Chrome)
+python3.13 -m pytest --ignore=tests/firebase_emulator           # API (local), connector, SQL, notebooks
+firebase emulators:exec --only auth,firestore --project demo-enigma \
+  "npm --prefix firebase run test:rules && python3.13 -m pytest -q tests/firebase_emulator"   # rules + connector on the emulators
+cd apps/web && npm ci && npm run typecheck && npm run lint && npm run test:unit && npx next build   # -> apps/web/out
 ```
-Mock data is always labelled **Synthetic** in the UI. Real GPU data requires the Kaggle notebook in `docs/kaggle/`.
+Mock data is always labelled **Synthetic** in the UI. Real GPU data requires notebook 03 in `docs/kaggle/diagnostics/`.
 
 **GPU policy:** only your user-launched Kaggle 2× T4 runs inference. There is no cloud GPU and no hosted-model fallback; local tests never initialise a GPU (`tests/conftest.py` blocks it).
 
-Docs: [ARCHITECTURE](docs/ARCHITECTURE.md) · [SECURITY](docs/SECURITY.md) · [DEPLOYMENT](docs/DEPLOYMENT.md) · [SDK_INTEGRATION](docs/SDK_INTEGRATION.md) · [DECISIONS](docs/DECISIONS.md) · [TEST_REPORT](docs/TEST_REPORT.md)
+Docs: [FIREBASE](docs/FIREBASE.md) · [SECURITY](docs/SECURITY.md) · [DEPLOYMENT](docs/DEPLOYMENT.md) · [SDK_INTEGRATION](docs/SDK_INTEGRATION.md) · [DECISIONS](docs/DECISIONS.md) · [TEST_REPORT](docs/TEST_REPORT.md)

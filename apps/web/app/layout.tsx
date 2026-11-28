@@ -13,9 +13,6 @@ export const metadata: Metadata = {
   description: "Chat with your own GPU-hosted vLLM model and watch real GPU and inference metrics.",
 };
 
-// Auth configuration is read from the runtime environment, so nothing here may be prerendered at build time.
-export const dynamic = "force-dynamic";
-
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
