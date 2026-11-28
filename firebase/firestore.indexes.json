@@ -1,0 +1,29 @@
+{
+  "indexes": [
+    { "collectionGroup": "jobs", "queryScope": "COLLECTION",
+      "fields": [ { "fieldPath": "runtimeId", "order": "ASCENDING" }, { "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "createdAt", "order": "ASCENDING" } ] },
+    { "collectionGroup": "jobs", "queryScope": "COLLECTION",
+      "fields": [ { "fieldPath": "runtimeId", "order": "ASCENDING" }, { "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "leaseExpiresAt", "order": "ASCENDING" } ] },
+    { "collectionGroup": "telemetry", "queryScope": "COLLECTION",
+      "fields": [ { "fieldPath": "projectId", "order": "ASCENDING" }, { "fieldPath": "lastAt", "order": "ASCENDING" } ] },
+    { "collectionGroup": "telemetry", "queryScope": "COLLECTION",
+      "fields": [ { "fieldPath": "runId", "order": "ASCENDING" }, { "fieldPath": "firstAt", "order": "ASCENDING" } ] },
+    { "collectionGroup": "conversations", "queryScope": "COLLECTION",
+      "fields": [ { "fieldPath": "projectId", "order": "ASCENDING" }, { "fieldPath": "updatedAt", "order": "DESCENDING" } ] },
+    { "collectionGroup": "runs", "queryScope": "COLLECTION",
+      "fields": [ { "fieldPath": "projectId", "order": "ASCENDING" }, { "fieldPath": "startedAt", "order": "DESCENDING" } ] },
+    { "collectionGroup": "runs", "queryScope": "COLLECTION",
+      "fields": [ { "fieldPath": "runtimeId", "order": "ASCENDING" }, { "fieldPath": "status", "order": "ASCENDING" } ] },
+    { "collectionGroup": "runtimeIdentities", "queryScope": "COLLECTION",
+      "fields": [ { "fieldPath": "workspaceId", "order": "ASCENDING" }, { "fieldPath": "runtimeId", "order": "ASCENDING" } ] }
+  ],
+  "fieldOverrides": [
+    { "collectionGroup": "members", "fieldPath": "uid",
+      "indexes": [ { "order": "ASCENDING", "queryScope": "COLLECTION" }, { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" } ] },
+    { "collectionGroup": "telemetry", "fieldPath": "gpu", "indexes": [] },
+    { "collectionGroup": "telemetry", "fieldPath": "vllm", "indexes": [] },
+    { "collectionGroup": "events", "fieldPath": "events", "indexes": [] },
+    { "collectionGroup": "jobs", "fieldPath": "request", "indexes": [] },
+    { "collectionGroup": "messages", "fieldPath": "content", "indexes": [] }
+  ]
+}

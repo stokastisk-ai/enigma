@@ -1,0 +1,432 @@
+rules_version = '2';
+
+// Enigma — production Cloud Firestore Security Rules (Firebase Spark, no trusted server).
+// Deny by default. Every allowed write is a narrowly specified state transition that replaces one of the former
+// FastAPI routes or PL/pgSQL functions (db/migrations/0002_job_functions.sql). Privileged operations (beta approval,
+// membership changes, Auth user disable/import, data migration) run only in the trusted local admin CLI, which uses the
+// owner's Google credentials and bypasses these rules by design.
+//
+// Identities:
+//   * user    = Firebase Auth user with a verified email AND a /users/{uid} doc created by the admin CLI (private beta).
+//   * runtime = Firebase Auth user bound by /runtimeIdentities/{uid} (created by a workspace admin) to exactly one
+//               workspace/project/runtime; revocation is immediate (revoked=true is checked on every request).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------ helpers
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function wsPath(ws) { return /databases/$(database)/documents/workspaces/$(ws); }
+    function memberPath(ws, u) { return /databases/$(database)/documents/workspaces/$(ws)/members/$(u); }
+    function userPath(u) { return /databases/$(database)/documents/users/$(u); }
+    function identPath(u) { return /databases/$(database)/documents/runtimeIdentities/$(u); }
+    function runtimePath(ws, rt) { return /databases/$(database)/documents/workspaces/$(ws)/runtimes/$(rt); }
+    function jobPath(ws, j) { return /databases/$(database)/documents/workspaces/$(ws)/jobs/$(j); }
+
+    function rank(r) {
+      return r == 'owner' ? 4 : (r == 'admin' ? 3 : (r == 'member' ? 2 : (r == 'viewer' ? 1 : 0)));
+    }
+    // a human user: verified email + admin-approved profile. Runtime identities never satisfy this.
+    function isUser() {
+      return signedIn() && request.auth.token.email_verified == true && exists(userPath(me()))
+        && get(userPath(me())).data.betaApproved == true && get(userPath(me())).data.disabled != true;
+    }
+    function hasRole(ws, minRole) {
+      return isUser() && exists(memberPath(ws, me())) && rank(get(memberPath(ws, me())).data.role) >= rank(minRole);
+    }
+    // same check against the post-batch state (used where the membership is created in the same batch)
+    function hasRoleAfter(ws, minRole) {
+      return isUser() && existsAfter(memberPath(ws, me())) && rank(getAfter(memberPath(ws, me())).data.role) >= rank(minRole);
+    }
+    function ident() { return get(identPath(me())).data; }
+    // the caller is the runtime identity bound to (ws, rt), not revoked, not expired, and the runtime is enabled
+    function isRuntime(ws, rt) {
+      return signedIn() && exists(identPath(me()))
+        && ident().workspaceId == ws && ident().runtimeId == rt
+        && ident().revoked == false && request.time < ident().expiresAt
+        && get(runtimePath(ws, rt)).data.disabled == false;
+    }
+    function isRuntimeOf(ws) {
+      return signedIn() && exists(identPath(me())) && ident().workspaceId == ws && ident().revoked == false
+        && request.time < ident().expiresAt;
+    }
+    function str(v, lo, hi) { return v is string && v.size() >= lo && v.size() <= hi; }
+    function optStr(v, hi) { return v == null || (v is string && v.size() <= hi); }
+    function optInt(v, lo, hi) { return v == null || (v is int && v >= lo && v <= hi); }
+    function keysOnly(d, ks) { return d.keys().hasOnly(ks); }
+    function changedOnly(ks) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(ks); }
+    function leaseOk(t) { return t is timestamp && t > request.time && t <= request.time + duration.value(120, 's'); }
+
+    // ------------------------------------------------------------------ users / approval (admin CLI writes)
+    match /users/{uid} {
+      allow read: if signedIn() && me() == uid;
+      // self-service fields only: per-user job throttle stamp, workspace-creation counter (validated with the workspace batch)
+      allow update: if isUser() && me() == uid && (
+        (changedOnly(['lastJobAt']) && request.resource.data.lastJobAt == request.time
+          && (resource.data.get('lastJobAt', null) == null || request.time > resource.data.lastJobAt + duration.value(2, 's')))
+        || (changedOnly(['ownedWorkspaces', 'lastWorkspaceId'])
+          && request.resource.data.ownedWorkspaces == resource.data.get('ownedWorkspaces', 0) + 1
+          && request.resource.data.ownedWorkspaces <= resource.data.get('maxWorkspaces', 5)
+          && !exists(wsPath(request.resource.data.lastWorkspaceId))
+          && existsAfter(wsPath(request.resource.data.lastWorkspaceId))
+          && getAfter(wsPath(request.resource.data.lastWorkspaceId)).data.createdBy == uid)
+      );
+    }
+
+    match /slugs/{slug} {
+      allow read: if isUser();
+      allow create: if isUser() && slug.matches('^[a-z0-9][a-z0-9-]{1,38}$')
+        && keysOnly(request.resource.data, ['workspaceId'])
+        && !exists(wsPath(request.resource.data.workspaceId))
+        && getAfter(wsPath(request.resource.data.workspaceId)).data.createdBy == me()
+        && getAfter(wsPath(request.resource.data.workspaceId)).data.slug == slug;
+    }
+
+    // ------------------------------------------------------------------ runtime identities
+    match /runtimeIdentities/{rid} {
+      allow read: if signedIn() && (me() == rid || hasRole(resource.data.workspaceId, 'admin'));
+      allow create: if hasRole(request.resource.data.workspaceId, 'admin') && rid != me()
+        && keysOnly(request.resource.data, ['workspaceId', 'projectId', 'runtimeId', 'isMock', 'label', 'createdBy', 'createdAt', 'expiresAt', 'revoked', 'revokedAt'])
+        && request.resource.data.createdBy == me() && request.resource.data.createdAt == request.time
+        && request.resource.data.revoked == false && request.resource.data.revokedAt == null
+        && request.resource.data.expiresAt is timestamp && request.resource.data.expiresAt > request.time
+        && request.resource.data.expiresAt <= request.time + duration.value(90, 'd')
+        && str(request.resource.data.label, 1, 80)
+        && exists(runtimePath(request.resource.data.workspaceId, request.resource.data.runtimeId))
+        && get(runtimePath(request.resource.data.workspaceId, request.resource.data.runtimeId)).data.projectId == request.resource.data.projectId
+        && get(runtimePath(request.resource.data.workspaceId, request.resource.data.runtimeId)).data.isMock == request.resource.data.isMock
+        && get(runtimePath(request.resource.data.workspaceId, request.resource.data.runtimeId)).data.disabled == false;
+      // revocation is one-way
+      allow update: if hasRole(resource.data.workspaceId, 'admin') && resource.data.revoked == false
+        && changedOnly(['revoked', 'revokedAt']) && request.resource.data.revoked == true && request.resource.data.revokedAt == request.time;
+    }
+
+    // ------------------------------------------------------------------ members (collection-group read for "my workspaces")
+    match /{path=**}/members/{memberUid} {
+      allow read: if signedIn() && resource.data.uid == me();
+    }
+
+    match /workspaces/{ws} {
+      allow read: if hasRole(ws, 'viewer');
+      // onboarding batch: workspace + owner membership + slug + default project + users counter (see /users rule)
+      allow create: if isUser() && !exists(wsPath(ws))
+        && keysOnly(request.resource.data, ['name', 'slug', 'createdBy', 'createdAt'])
+        && str(request.resource.data.name, 1, 80) && request.resource.data.slug.matches('^[a-z0-9][a-z0-9-]{1,38}$')
+        && request.resource.data.createdBy == me() && request.resource.data.createdAt == request.time
+        && get(userPath(me())).data.get('ownedWorkspaces', 0) < get(userPath(me())).data.get('maxWorkspaces', 5)
+        && getAfter(userPath(me())).data.lastWorkspaceId == ws
+        && existsAfter(/databases/$(database)/documents/slugs/$(request.resource.data.slug))
+        && getAfter(memberPath(ws, me())).data.role == 'owner';
+
+      match /members/{memberUid} {
+        allow read: if (signedIn() && memberUid == me()) || hasRole(ws, 'admin');
+        // only the creator's own owner row, inside the onboarding batch. All other membership changes: admin CLI.
+        allow create: if isUser() && memberUid == me() && !exists(wsPath(ws))
+          && getAfter(wsPath(ws)).data.createdBy == me()
+          && keysOnly(request.resource.data, ['uid', 'role', 'createdAt'])
+          && request.resource.data.uid == me() && request.resource.data.role == 'owner' && request.resource.data.createdAt == request.time;
+      }
+
+      match /projects/{p} {
+        allow read: if hasRole(ws, 'viewer') || isRuntimeOf(ws);
+        allow create: if hasRoleAfter(ws, 'admin')
+          && keysOnly(request.resource.data, ['name', 'createdBy', 'createdAt', 'archivedAt'])
+          && str(request.resource.data.name, 1, 80) && request.resource.data.createdBy == me()
+          && request.resource.data.createdAt == request.time && request.resource.data.archivedAt == null;
+      }
+
+      // -------------------------------------------------------------- runtimes
+      match /runtimes/{rt} {
+        allow read: if hasRole(ws, 'viewer') || isRuntime(ws, rt);
+        allow create: if hasRole(ws, 'admin')
+          && keysOnly(request.resource.data, ['projectId', 'name', 'isMock', 'servedModel', 'tp', 'pp', 'maxModelLen', 'capabilities',
+                                              'binaryIdentity', 'lastHeartbeatAt', 'registeredAt', 'disabled', 'activeRunId', 'createdBy', 'createdAt'])
+          && exists(/databases/$(database)/documents/workspaces/$(ws)/projects/$(request.resource.data.projectId))
+          && str(request.resource.data.name, 1, 80) && request.resource.data.isMock is bool
+          && request.resource.data.servedModel == null && request.resource.data.tp == null && request.resource.data.pp == null
+          && request.resource.data.maxModelLen == null && request.resource.data.capabilities == {} && request.resource.data.binaryIdentity == {}
+          && request.resource.data.lastHeartbeatAt == null && request.resource.data.registeredAt == null
+          && request.resource.data.disabled == false && request.resource.data.activeRunId == null
+          && request.resource.data.createdBy == me() && request.resource.data.createdAt == request.time;
+        allow update: if
+          // admin: disable (one-way) or rename
+          (hasRole(ws, 'admin') && (
+              (changedOnly(['disabled']) && resource.data.disabled == false && request.resource.data.disabled == true)
+           || (changedOnly(['name']) && str(request.resource.data.name, 1, 80))))
+          // runtime: heartbeat
+          || (isRuntime(ws, rt) && changedOnly(['lastHeartbeatAt']) && request.resource.data.lastHeartbeatAt == request.time)
+          // runtime: register (self-reported, unverified claims about the GPU host)
+          || (isRuntime(ws, rt)
+              && changedOnly(['servedModel', 'tp', 'pp', 'maxModelLen', 'capabilities', 'binaryIdentity', 'lastHeartbeatAt', 'registeredAt', 'activeRunId'])
+              && request.resource.data.registeredAt == request.time && request.resource.data.lastHeartbeatAt == request.time
+              && str(request.resource.data.servedModel, 1, 200) && optInt(request.resource.data.tp, 1, 8) && optInt(request.resource.data.pp, 1, 8)
+              && optInt(request.resource.data.maxModelLen, 128, 131072)
+              && request.resource.data.capabilities is map && request.resource.data.binaryIdentity is map
+              && request.resource.data.activeRunId is string
+              && existsAfter(/databases/$(database)/documents/workspaces/$(ws)/runs/$(request.resource.data.activeRunId))
+              && getAfter(/databases/$(database)/documents/workspaces/$(ws)/runs/$(request.resource.data.activeRunId)).data.runtimeId == rt);
+      }
+
+      // -------------------------------------------------------------- runs (one per connector session)
+      match /runs/{run} {
+        allow read: if hasRole(ws, 'viewer') || (isRuntimeOf(ws) && resource.data.runtimeId == ident().runtimeId);
+        allow create: if isRuntime(ws, request.resource.data.runtimeId)
+          && keysOnly(request.resource.data, ['projectId', 'runtimeId', 'kind', 'isMock', 'model', 'tp', 'pp', 'maxModelLen', 'status', 'startedAt', 'endedAt', 'summary'])
+          && request.resource.data.projectId == ident().projectId && request.resource.data.isMock == ident().isMock
+          && request.resource.data.kind in ['session', 'benchmark'] && request.resource.data.status == 'active'
+          && request.resource.data.startedAt == request.time && request.resource.data.endedAt == null
+          && optStr(request.resource.data.model, 200) && optInt(request.resource.data.tp, 1, 8) && optInt(request.resource.data.pp, 1, 8)
+          && optInt(request.resource.data.maxModelLen, 128, 131072) && request.resource.data.summary == {};
+        allow update: if isRuntime(ws, resource.data.runtimeId) && resource.data.status == 'active'
+          && changedOnly(['status', 'endedAt']) && request.resource.data.status in ['ended', 'aborted']
+          && request.resource.data.endedAt == request.time;
+      }
+
+      // -------------------------------------------------------------- chat
+      match /conversations/{c} {
+        allow read: if hasRole(ws, 'viewer');
+        allow create: if hasRole(ws, 'member')
+          && keysOnly(request.resource.data, ['projectId', 'runtimeId', 'title', 'createdBy', 'createdAt', 'updatedAt'])
+          && exists(/databases/$(database)/documents/workspaces/$(ws)/projects/$(request.resource.data.projectId))
+          && str(request.resource.data.title, 1, 120) && request.resource.data.createdBy == me()
+          && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time
+          && (request.resource.data.runtimeId == null
+              || (exists(runtimePath(ws, request.resource.data.runtimeId))
+                  && get(runtimePath(ws, request.resource.data.runtimeId)).data.projectId == request.resource.data.projectId));
+        allow update: if hasRole(ws, 'member') && changedOnly(['updatedAt', 'runtimeId', 'title'])
+          && request.resource.data.updatedAt == request.time && str(request.resource.data.title, 1, 120)
+          && (request.resource.data.runtimeId == resource.data.runtimeId
+              || (exists(runtimePath(ws, request.resource.data.runtimeId))
+                  && get(runtimePath(ws, request.resource.data.runtimeId)).data.projectId == resource.data.projectId));
+
+        match /messages/{m} {
+          allow read: if hasRole(ws, 'viewer');
+          // the user's prompt, written in the same batch as its job (id = 'u_' + jobId)
+          allow create: if hasRole(ws, 'member') && m.matches('^u_.+')
+            && keysOnly(request.resource.data, ['role', 'content', 'jobId', 'meta', 'createdAt'])
+            && request.resource.data.role == 'user' && str(request.resource.data.content, 1, 16000)
+            && m == 'u_' + request.resource.data.jobId && request.resource.data.meta == {}
+            && request.resource.data.createdAt == request.time
+            && !exists(jobPath(ws, request.resource.data.jobId))
+            && getAfter(jobPath(ws, request.resource.data.jobId)).data.requestedBy == me()
+            && getAfter(jobPath(ws, request.resource.data.jobId)).data.conversationId == c;
+          // the assistant's final text, written by the job's runtime in the same batch as complete / ack-cancel (id = 'a_' + jobId)
+          allow create: if m.matches('^a_.+') && m == 'a_' + request.resource.data.jobId
+            && keysOnly(request.resource.data, ['role', 'content', 'jobId', 'meta', 'createdAt'])
+            && request.resource.data.role == 'assistant' && request.resource.data.content is string
+            && request.resource.data.content.size() <= 65536 && request.resource.data.meta is map
+            && request.resource.data.createdAt == request.time
+            && get(jobPath(ws, request.resource.data.jobId)).data.conversationId == c
+            && isRuntime(ws, get(jobPath(ws, request.resource.data.jobId)).data.runtimeId)
+            && getAfter(jobPath(ws, request.resource.data.jobId)).data.assistantMessageId == m
+            && (
+              (getAfter(jobPath(ws, request.resource.data.jobId)).data.status == 'succeeded'
+                && hashing.sha256(request.resource.data.content).toHexString().lower()
+                   == getAfter(jobPath(ws, request.resource.data.jobId)).data.result.textSha256)
+              || (getAfter(jobPath(ws, request.resource.data.jobId)).data.status == 'cancelled' && request.resource.data.meta.cancelled == true)
+            );
+        }
+      }
+
+      // -------------------------------------------------------------- inference jobs (replaces enigma_* SQL functions)
+      match /jobs/{j} {
+        allow read: if hasRole(ws, 'viewer') || isRuntime(ws, resource.data.runtimeId);
+
+        // submit: job + user message + conversation touch + users.lastJobAt throttle, one atomic batch.
+        // Idempotency: the job id IS the client idempotency key; a retried create of an existing id is denied (client then reads it).
+        allow create: if hasRole(ws, 'member') && j.matches('^[A-Za-z0-9_-]{8,128}$')
+          && keysOnly(request.resource.data, ['projectId', 'conversationId', 'runtimeId', 'requestedBy', 'status', 'request', 'attempt', 'maxAttempts',
+                                              'leaseOwner', 'leaseExpiresAt', 'lastEventSeq', 'eventCount', 'textChars', 'createdAt',
+                                              'claimedAt', 'firstTokenAt', 'finishedAt', 'cancelRequestedAt', 'errorCode', 'errorMessage', 'result',
+                                              'assistantMessageId', 'userMessageId'])
+          && request.resource.data.requestedBy == me() && request.resource.data.status == 'pending'
+          && request.resource.data.attempt == 0 && request.resource.data.maxAttempts == 2
+          && request.resource.data.leaseOwner == null && request.resource.data.leaseExpiresAt == null
+          && request.resource.data.lastEventSeq == 0 && request.resource.data.eventCount == 0 && request.resource.data.textChars == 0
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.claimedAt == null && request.resource.data.firstTokenAt == null && request.resource.data.finishedAt == null
+          && request.resource.data.cancelRequestedAt == null && request.resource.data.errorCode == null && request.resource.data.errorMessage == null
+          && request.resource.data.result == null && request.resource.data.assistantMessageId == null
+          && request.resource.data.userMessageId == 'u_' + j
+          && request.resource.data.request.keys().hasOnly(['messages', 'maxTokens', 'temperature', 'model'])
+          && request.resource.data.request.messages is list && request.resource.data.request.messages.size() >= 1
+          && request.resource.data.request.messages.size() <= 64
+          && request.resource.data.request.maxTokens is int && request.resource.data.request.maxTokens >= 1 && request.resource.data.request.maxTokens <= 512
+          && request.resource.data.request.temperature is number && request.resource.data.request.temperature >= 0 && request.resource.data.request.temperature <= 2
+          && optStr(request.resource.data.request.model, 200)
+          && get(/databases/$(database)/documents/workspaces/$(ws)/conversations/$(request.resource.data.conversationId)).data.projectId == request.resource.data.projectId
+          && get(runtimePath(ws, request.resource.data.runtimeId)).data.projectId == request.resource.data.projectId
+          && get(runtimePath(ws, request.resource.data.runtimeId)).data.disabled == false
+          && existsAfter(/databases/$(database)/documents/workspaces/$(ws)/conversations/$(request.resource.data.conversationId)/messages/$('u_' + j))
+          && getAfter(userPath(me())).data.lastJobAt == request.time;
+
+        allow update: if
+          // ---- user side (member+)
+          (hasRole(ws, 'member') && (
+              // cancel a job nobody has claimed yet
+              (resource.data.status == 'pending' && request.resource.data.status == 'cancelled'
+                && changedOnly(['status', 'finishedAt', 'cancelRequestedAt'])
+                && request.resource.data.finishedAt == request.time && request.resource.data.cancelRequestedAt == request.time)
+              // ask the runtime to stop a running job
+           || (resource.data.status in ['claimed', 'running'] && request.resource.data.status == 'cancel_requested'
+                && changedOnly(['status', 'cancelRequestedAt']) && request.resource.data.cancelRequestedAt == request.time)
+           || expiryTransition()))
+          // ---- runtime side: only the runtime this job was addressed to
+          || (isRuntime(ws, resource.data.runtimeId) && runtimeTransition());
+
+        // dispatch on the requested transition so exactly one definition is evaluated (keeps well under the 1000-expression limit)
+        function runtimeTransition() {
+          return (after().attempt != before().attempt) ? claim()
+            : (after().lastEventSeq != before().lastEventSeq) ? appendEvents()
+            : (after().status == before().status) ? renewLease()
+            : (after().status == 'succeeded') ? complete()
+            : (after().status == 'pending' || after().status == 'failed') ? (failJob() || expiryTransition())
+            : (after().status == 'cancelled') ? (ackCancel() || failJob() || expiryTransition())
+            : (after().status == 'expired') ? expiryTransition()
+            : false;
+        }
+
+        // ---- transition definitions (resource = before, request.resource = after)
+        function before() { return resource.data; }
+        function after() { return request.resource.data; }
+        // deadline = createdAt + 10 min (PG default deadline_at); derived, so the client never supplies it
+        function deadline() { return before().createdAt + duration.value(600, 's'); }
+        function leaseHeld() {
+          return before().leaseExpiresAt != null && before().leaseExpiresAt > request.time
+            && after().leaseOwner == before().leaseOwner && after().attempt == before().attempt;
+        }
+        // housekeeping any authorised party may perform once the clock says so (replaces enigma_expire_jobs)
+        function expiryTransition() {
+          return
+            (before().status == 'pending' && request.time > deadline() && after().status == 'expired'
+              && changedOnly(['status', 'finishedAt', 'errorCode', 'errorMessage']) && after().finishedAt == request.time
+              && after().errorCode == 'deadline' && optStr(after().errorMessage, 500))
+         || (before().status == 'cancel_requested' && before().leaseExpiresAt != null && before().leaseExpiresAt < request.time
+              && after().status == 'cancelled' && changedOnly(['status', 'finishedAt']) && after().finishedAt == request.time)
+         || (before().status in ['claimed', 'running'] && before().leaseExpiresAt != null && before().leaseExpiresAt < request.time
+              && (before().attempt >= before().maxAttempts || deadline() < request.time)
+              && after().status == 'failed' && changedOnly(['status', 'finishedAt', 'errorCode', 'errorMessage', 'leaseExpiresAt'])
+              && after().finishedAt == request.time && after().errorCode == 'lease_expired' && after().leaseExpiresAt == null
+              && optStr(after().errorMessage, 500));
+        }
+        // atomic claim with fencing: attempt is the fencing token; a stale worker's writes fail leaseHeld()
+        function claim() {
+          return (before().status == 'pending'
+                  || (before().status in ['claimed', 'running'] && before().leaseExpiresAt != null && before().leaseExpiresAt < request.time
+                      && before().attempt < before().maxAttempts))
+            && request.time < deadline()
+            && changedOnly(['status', 'attempt', 'leaseOwner', 'leaseExpiresAt', 'claimedAt', 'firstTokenAt'])
+            && after().status == 'claimed' && after().attempt == before().attempt + 1
+            && str(after().leaseOwner, 1, 48) && leaseOk(after().leaseExpiresAt)
+            && after().claimedAt == request.time && after().firstTokenAt == null;
+        }
+        // ordered, gap-free, duplicate-free event append: exactly one event-batch doc whose id is lastEventSeq+1
+        function appendEvents() {
+          return before().status in ['claimed', 'running', 'cancel_requested'] && leaseHeld()
+            && changedOnly(['lastEventSeq', 'eventCount', 'textChars', 'status', 'firstTokenAt', 'leaseExpiresAt'])
+            && after().lastEventSeq is int && after().lastEventSeq > before().lastEventSeq
+            && after().lastEventSeq - before().lastEventSeq <= 64
+            && after().eventCount == before().eventCount + (after().lastEventSeq - before().lastEventSeq)
+            && after().eventCount <= 5000 && after().textChars is int && after().textChars >= 0 && after().textChars <= 60000
+            && after().status == (before().status == 'cancel_requested' ? 'cancel_requested' : 'running')
+            && (after().firstTokenAt == before().firstTokenAt || (before().firstTokenAt == null && after().firstTokenAt == request.time))
+            && leaseOk(after().leaseExpiresAt)
+            && existsAfter(/databases/$(database)/documents/workspaces/$(ws)/jobs/$(j)/events/$(string(before().lastEventSeq + 1)))
+            && !exists(/databases/$(database)/documents/workspaces/$(ws)/jobs/$(j)/events/$(string(before().lastEventSeq + 1)))
+            && getAfter(/databases/$(database)/documents/workspaces/$(ws)/jobs/$(j)/events/$(string(before().lastEventSeq + 1))).data.lastSeq == after().lastEventSeq;
+        }
+        function renewLease() {
+          return before().status in ['claimed', 'running', 'cancel_requested'] && leaseHeld()
+            && changedOnly(['leaseExpiresAt']) && leaseOk(after().leaseExpiresAt);
+        }
+        function complete() {
+          return before().status in ['claimed', 'running', 'cancel_requested'] && leaseHeld()
+            && changedOnly(['status', 'result', 'assistantMessageId', 'finishedAt', 'leaseExpiresAt'])
+            && after().status == 'succeeded' && after().finishedAt == request.time && after().leaseExpiresAt == null
+            && after().assistantMessageId == 'a_' + j
+            && after().result is map && after().result.finalSeq == before().lastEventSeq
+            && after().result.textSha256 is string && after().result.textSha256.matches('^[0-9a-f]{64}$')
+            && existsAfter(/databases/$(database)/documents/workspaces/$(ws)/conversations/$(before().conversationId)/messages/$('a_' + j));
+        }
+        function failJob() {
+          return before().status in ['claimed', 'running', 'cancel_requested'] && leaseHeld()
+            && str(after().errorCode, 1, 60) && optStr(after().errorMessage, 500)
+            && (
+              // retryable: re-queue (PG: p_retryable and attempt < max_attempts and not cancel_requested). leaseOwner stays as proof; the next claim overwrites it
+              (before().status != 'cancel_requested' && before().attempt < before().maxAttempts && after().status == 'pending'
+                && changedOnly(['status', 'leaseExpiresAt', 'errorCode', 'errorMessage'])
+                && after().leaseExpiresAt == null)
+              || (after().status == (before().status == 'cancel_requested' ? 'cancelled' : 'failed')
+                && changedOnly(['status', 'finishedAt', 'errorCode', 'errorMessage', 'leaseExpiresAt'])
+                && after().finishedAt == request.time && after().leaseExpiresAt == null)
+            );
+        }
+        function ackCancel() {
+          return before().status == 'cancel_requested' && leaseHeld() && after().status == 'cancelled'
+            && after().finishedAt == request.time && after().leaseExpiresAt == null
+            && (changedOnly(['status', 'finishedAt', 'leaseExpiresAt'])
+                || (changedOnly(['status', 'finishedAt', 'leaseExpiresAt', 'assistantMessageId']) && after().assistantMessageId == 'a_' + j
+                    && existsAfter(/databases/$(database)/documents/workspaces/$(ws)/conversations/$(before().conversationId)/messages/$('a_' + j))));
+        }
+
+        // stream chunks: one immutable doc per accepted event batch, id = string(firstSeq)
+        match /events/{e} {
+          allow read: if hasRole(ws, 'viewer') || isRuntime(ws, get(jobPath(ws, j)).data.runtimeId);
+          allow create: if isRuntime(ws, get(jobPath(ws, j)).data.runtimeId)
+            && keysOnly(request.resource.data, ['firstSeq', 'lastSeq', 'attempt', 'events', 'receivedAt'])
+            && request.resource.data.firstSeq is int && e == string(request.resource.data.firstSeq)
+            && request.resource.data.firstSeq == get(jobPath(ws, j)).data.lastEventSeq + 1
+            && request.resource.data.lastSeq == getAfter(jobPath(ws, j)).data.lastEventSeq
+            && request.resource.data.lastSeq >= request.resource.data.firstSeq
+            && request.resource.data.events is list
+            && request.resource.data.events.size() == request.resource.data.lastSeq - request.resource.data.firstSeq + 1
+            && request.resource.data.attempt == get(jobPath(ws, j)).data.attempt
+            && request.resource.data.receivedAt == request.time;
+        }
+      }
+
+      // -------------------------------------------------------------- telemetry: bounded batch docs, id = runtimeId + '_' + batchId
+      match /telemetry/{t} {
+        // runtimes may read back only their own batches (duplicate detection after an ambiguous network failure)
+        allow read: if hasRole(ws, 'viewer') || (isRuntimeOf(ws) && resource.data.runtimeId == ident().runtimeId);
+        allow create: if isRuntime(ws, request.resource.data.runtimeId)
+          && t == request.resource.data.runtimeId + '_' + request.resource.data.batchId
+          && request.resource.data.batchId.matches('^[A-Za-z0-9_-]{8,80}$')
+          && keysOnly(request.resource.data, ['projectId', 'runtimeId', 'runId', 'batchId', 'isMock', 'firstAt', 'lastAt', 'gpu', 'vllm', 'receivedAt'])
+          && request.resource.data.projectId == ident().projectId && request.resource.data.isMock == ident().isMock
+          && request.resource.data.gpu is list && request.resource.data.gpu.size() <= 600
+          && request.resource.data.vllm is list && request.resource.data.vllm.size() <= 120
+          && request.resource.data.firstAt is timestamp && request.resource.data.lastAt is timestamp
+          && request.resource.data.firstAt <= request.resource.data.lastAt
+          && request.resource.data.firstAt > request.time - duration.value(24, 'h')
+          && request.resource.data.lastAt < request.time + duration.value(60, 's')
+          && request.resource.data.receivedAt == request.time
+          && (request.resource.data.runId == null
+              || get(/databases/$(database)/documents/workspaces/$(ws)/runs/$(request.resource.data.runId)).data.runtimeId == request.resource.data.runtimeId);
+      }
+
+      // -------------------------------------------------------------- Kaggle diagnostic markers (replaces diag_keys/diag_events)
+      match /diagnostics/{d} {
+        allow read: if hasRole(ws, 'admin');
+        allow create: if isRuntimeOf(ws)
+          && keysOnly(request.resource.data, ['runtimeId', 'attempt', 'seq', 'nb', 'marker', 'utc', 'payload', 'receivedAt'])
+          && request.resource.data.runtimeId == ident().runtimeId
+          && d == request.resource.data.attempt + '_' + string(request.resource.data.seq)
+          && request.resource.data.attempt.matches('^[A-Za-z0-9._:-]{1,80}$')
+          && request.resource.data.seq is int && request.resource.data.seq >= 0 && request.resource.data.seq < 100000000
+          && str(request.resource.data.nb, 1, 80) && str(request.resource.data.marker, 1, 80) && str(request.resource.data.utc, 1, 40)
+          && request.resource.data.payload is map && request.resource.data.receivedAt == request.time;
+      }
+
+      // -------------------------------------------------------------- audit: append-only, never prompts or secrets
+      match /audit/{a} {
+        allow read: if hasRole(ws, 'admin');
+        allow create: if keysOnly(request.resource.data, ['actor', 'action', 'targetType', 'targetId', 'meta', 'at'])
+          && request.resource.data.at == request.time && str(request.resource.data.action, 1, 60)
+          && optStr(request.resource.data.targetType, 40) && optStr(request.resource.data.targetId, 128) && request.resource.data.meta is map
+          && ((hasRole(ws, 'viewer') && request.resource.data.actor == me())
+              || (isRuntimeOf(ws) && request.resource.data.actor == 'runtime:' + ident().runtimeId));
+      }
+    }
+  }
+}

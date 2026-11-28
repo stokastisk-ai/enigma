@@ -8,21 +8,17 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test:unit": "node --test lib/session.test.ts lib/server/public-paths.test.ts lib/server/page-guard.test.ts lib/server/hosted-env.test.ts lib/server/auth-server.test.ts lib/server/rate-limit.test.ts lib/server/password-policy.test.ts lib/server/auth-errors.test.ts lib/server/origin.test.ts lib/server/retry.test.ts lib/software.test.ts",
-    "test:e2e": "npm run build:e2e && playwright test",
-    "gen:api": "openapi-typescript ../../packages/contracts/openapi.json -o ../../packages/contracts/src/api.d.ts",
-    "build:e2e": "ENIGMA_DIST_DIR=.next-e2e ENIGMA_AUTH= next build"
+    "test:unit": "node --test lib/session.test.ts lib/software.test.ts lib/firebase/series.test.ts",
+    "gen:api": "openapi-typescript ../../packages/contracts/openapi.json -o ../../packages/contracts/src/api.d.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
-    "better-auth": "1.7.22",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
+    "firebase": "13.3.0",
     "lucide-react": "^1.77.0",
     "next": "16.4.6",
     "next-themes": "^0.4.6",
-    "nodemailer": "10.5.0",
-    "pg": "8.23.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "recharts": "^3.8.0",
@@ -31,12 +27,8 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@axe-core/playwright": "^4.14.0",
-    "@playwright/test": "^1.65.1",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
-    "@types/nodemailer": "8.0.2",
-    "@types/pg": "8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",

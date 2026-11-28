@@ -1,15 +1,11 @@
+"use client";
 import { ConsoleShell } from "@/components/enigma/console-shell";
-import { AuthSignOut } from "@/components/enigma/auth-forms";
-import { devAuthAllowed, publicApiUrl } from "@/lib/server/env";
-import { authEnabled } from "@/lib/server/auth-server";
-import { requirePageSession } from "@/lib/server/page-guard";
+import { AuthGate, AuthSignOut } from "@/components/enigma/auth-forms";
 
-export default async function ConsoleLayout({ children }: { children: React.ReactNode }) {
-  await requirePageSession(); // resource-level check; proxy.ts is only the first line of defence
-  const realAuth = authEnabled();
+export default function ConsoleLayout({ children }: { children: React.ReactNode }) {
   return (
-    <ConsoleShell publicApiUrl={publicApiUrl()} devAuth={!realAuth && devAuthAllowed()} authSlot={realAuth ? <AuthSignOut /> : null}>
-      {children}
-    </ConsoleShell>
+    <AuthGate>
+      <ConsoleShell devAuth={false} publicApiUrl="" authSlot={<AuthSignOut />}>{children}</ConsoleShell>
+    </AuthGate>
   );
 }

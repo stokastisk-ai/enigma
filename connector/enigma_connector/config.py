@@ -66,6 +66,11 @@ class Config:
     spool_max_bytes: int = 20 * 1024 * 1024
     max_batch_gpu_rows: int = 600
     max_batch_vllm_rows: int = 120
+    backend: str = "http"                               # firebase (production, token efb1.*) | http (local FastAPI compatibility)
+
+    @property
+    def is_firebase(self) -> bool:
+        return self.backend == "firebase"
 
     def validate(self) -> "Config":
         u = urlparse(self.api_url)
@@ -73,8 +78,14 @@ class Config:
             raise ConfigError("ENIGMA_API_URL must be an http(s) URL")
         if u.scheme == "http" and u.hostname not in _LOCAL_HOSTS:
             raise ConfigError("plain http is only allowed for localhost; use https for a remote Enigma API")
-        if not _TOKEN.match(self.token or ""):
-            raise ConfigError("ENIGMA_RUNTIME_TOKEN is missing or malformed (expected enig_rt_<8>_<43>)")
+        if self.backend == "firebase":
+            from .firebase import parse_runtime_token
+            try:
+                parse_runtime_token(self.token)
+            except ValueError as e:
+                raise ConfigError(f"ENIGMA_RUNTIME_TOKEN: {e}") from None
+        elif not _TOKEN.match(self.token or ""):
+            raise ConfigError("ENIGMA_RUNTIME_TOKEN is missing or malformed (expected efb1.<...> for Firebase, or enig_rt_<8>_<43> for the local FastAPI)")
         for attr, lo, hi, lo_ok in INTERVAL_LIMITS:                                     # finite, positive (or explicitly allowed zero), bounded
             setattr(self, attr, finite_number(attr, getattr(self, attr), minimum=lo, maximum=hi, allow_minimum=lo_ok))
         if self.mode not in ("stokastisk", "mock"):
@@ -89,11 +100,20 @@ class Config:
     @staticmethod
     def from_env(env: dict | None = None, **over) -> "Config":
         e = env if env is not None else os.environ
-        cfg = Config(api_url=e.get("ENIGMA_API_URL", "").rstrip("/"), token=e.get("ENIGMA_RUNTIME_TOKEN", ""),
+        token = e.get("ENIGMA_RUNTIME_TOKEN", "")
+        firebase = token.startswith("efb1.")
+        cfg = Config(api_url=(e.get("ENIGMA_API_URL") or ("https://firestore.googleapis.com" if firebase else "")).rstrip("/"), token=token,
+                     backend="firebase" if firebase else "http",
                      instance_id=e.get("ENIGMA_INSTANCE", f"{socket.gethostname()[:30]}-{os.getpid()}".replace(" ", "-")),
                      vllm_url=e.get("ENIGMA_VLLM_URL", "http://127.0.0.1:8000"), served_model=e.get("ENIGMA_SERVED_MODEL", ""),
                      mode=e.get("ENIGMA_MODE", "stokastisk"), spool_dir=e.get("ENIGMA_SPOOL_DIR", ""))
-        for env_key, attr in (("ENIGMA_HEARTBEAT_S", "heartbeat_interval_s"),            # keep heartbeats well under the server's online threshold (default 30 s)
+        if firebase:
+            # Spark quota budget (docs/FIREBASE_QUOTAS.md): every heartbeat, telemetry upload, claim poll and stream flush is a billed
+            # document read/write. Sample locally at 1 s / 2 s as before; publish aggregated batches every 30 s.
+            cfg.upload_interval_s, cfg.heartbeat_interval_s = 30.0, 60.0
+            cfg.claim_poll_s, cfg.claim_poll_idle_s, cfg.claim_hot_window_s = 3.0, 15.0, 120.0
+            cfg.flush_interval_s, cfg.keepalive_s = 1.0, 10.0
+        for env_key, attr in (("ENIGMA_HEARTBEAT_S", "heartbeat_interval_s"), ("ENIGMA_UPLOAD_S", "upload_interval_s"), ("ENIGMA_FLUSH_S", "flush_interval_s"),            # keep heartbeats well under the server's online threshold (default 30 s)
                               ("ENIGMA_CLAIM_POLL_S", "claim_poll_s"), ("ENIGMA_CLAIM_POLL_IDLE_S", "claim_poll_idle_s"), ("ENIGMA_CLAIM_HOT_WINDOW_S", "claim_hot_window_s")):
             if e.get(env_key):
                 try:

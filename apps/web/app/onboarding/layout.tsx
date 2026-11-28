@@ -1,7 +1,6 @@
-import { requirePageSession } from "@/lib/server/page-guard";
+"use client";
+import { AuthGate } from "@/components/enigma/auth-forms";
 
-// The onboarding page is a client component, so its server-side session check lives in this layout.
-export default async function OnboardingLayout({ children }: { children: React.ReactNode }) {
-  await requirePageSession();
-  return children;
+export default function OnboardingLayout({ children }: { children: React.ReactNode }) {
+  return <AuthGate>{children}</AuthGate>;
 }

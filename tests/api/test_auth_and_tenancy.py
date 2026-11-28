@@ -154,11 +154,10 @@ def test_correlation_id_echoed_when_valid(client):
 
 
 @pytest.mark.parametrize("kwargs,expect", [
-    ({"env": "production", "store": "memory"}, "ENIGMA_STORE"),
-    ({"env": "production", "store": "postgres"}, "ENIGMA_DB_DSN"),
-    ({"env": "production", "store": "postgres", "db_dsn": "postgresql://u@h/d?sslmode=verify-full", "cron_secret": "c" * 32}, "NEON_AUTH_BASE_URL"),
-    ({"env": "production", "store": "postgres", "db_dsn": "postgresql://u@h/d?sslmode=require"}, "verify-full"),
-    ({"env": "production", "auth_provider": "cognito"}, "ENIGMA_AUTH_PROVIDER"),
+    ({"env": "production", "store": "memory"}, "LOCAL development"),
+    ({"env": "development", "store": "dynamodb"}, "ENIGMA_STORE"),
+    ({"env": "development", "ENIGMA_FIREBASE_PROJECT": "Bad_Project"}, "ENIGMA_FIREBASE_PROJECT"),
+    ({"env": "development", "auth_provider": "cognito"}, "ENIGMA_AUTH_PROVIDER"),
     ({"env": "production", "dev_auth": True, "dev_jwt_secret": "d" * 40}, "DEV_AUTH"),
     ({"env": "development", "dev_auth": True, "dev_jwt_secret": "short"}, "32 characters"),
     ({"env": "staging", "dev_auth": True, "dev_jwt_secret": "d" * 40}, "DEV_AUTH"),
@@ -169,18 +168,10 @@ def test_production_refuses_unsafe_config(kwargs, expect):
     assert expect in str(e.value)
 
 
-def test_railway_env_blocks_dev_auth(monkeypatch):
-    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "production")
-    with pytest.raises(RuntimeError, match="DEV_AUTH"):
-        create_app(Settings(env="development", dev_auth=True, dev_jwt_secret="d" * 40))
-
-
-def test_docs_hidden_in_production_config(monkeypatch):
-    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "production")
-    app = create_app(Settings(env="development", store="postgres", db_dsn="postgresql://u@h/d?sslmode=verify-full",
-                              neon_auth_base_url="https://ep-x.neonauth.us-east-2.aws.neon.tech/neondb/auth", cron_secret="c" * 32))
-    with TestClient(app) as c:
-        assert c.get("/api/v1/docs").status_code == 404 and c.get("/api/v1/openapi.json").status_code == 404
+def test_production_config_refuses_to_start():
+    """Firebase Spark has no Python server: this FastAPI app is a local compatibility interface and must never boot as production."""
+    with pytest.raises(RuntimeError, match="LOCAL development"):
+        create_app(Settings(env="production", store="postgres", db_dsn="postgresql://u@h/d?sslmode=verify-full"))
 
 
 def test_body_size_cap_declared_and_streamed(client, alice):

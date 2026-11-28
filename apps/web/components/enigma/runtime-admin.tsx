@@ -18,16 +18,14 @@ const when = (s: string | null, utc: boolean) => (s ? new Date(s).toLocaleString
 
 export function TokenReveal({ token, mock, onClose }: { token: RuntimeToken | null; mock: boolean; onClose: () => void }) {
   const [shown, setShown] = useState(false);
-  // The connector calls FastAPI (/api/v1/...) directly, NOT this web app, so the browser origin would be wrong. The API origin is configured on the server.
-  const c = useConsole();
-  const url = c.publicApiUrl || "https://YOUR-ENIGMA-API-HOST";
-  const snippet = `# Kaggle notebook: store the key as a Kaggle Secret named ENIGMA_RUNTIME_TOKEN, never paste it into a cell.\nimport os\nos.environ["ENIGMA_API_URL"] = "${url.replace(/\/$/, "")}"   # your Enigma API base URL (the FastAPI service, not this web app)\nos.environ["ENIGMA_MODE"] = "${mock ? "mock" : "stokastisk"}"`;
+  // Firebase: the connector signs in as this runtime's own Firebase identity and talks to Firestore directly (outbound HTTPS only).
+  const snippet = `# Kaggle notebook: store the key as a Kaggle Secret named ENIGMA_RUNTIME_TOKEN, never paste it into a cell.\nimport os\nfrom kaggle_secrets import UserSecretsClient\nos.environ["ENIGMA_RUNTIME_TOKEN"] = UserSecretsClient().get_secret("ENIGMA_RUNTIME_TOKEN")\nos.environ["ENIGMA_MODE"] = "${mock ? "mock" : "stokastisk"}"`;
   return (
     <Dialog open={!!token} onOpenChange={(o) => { if (!o) { setShown(false); onClose(); } }}>
       <DialogContent data-testid="token-dialog">
-        <DialogHeader><DialogTitle>Your runtime key</DialogTitle><DialogDescription>Copy it now. For your security only its hash is stored, so it can never be shown again. Treat it like a password.</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>Your runtime key</DialogTitle><DialogDescription>Copy it now. It is shown once and is not stored by Enigma. It signs in a dedicated runtime identity that can only serve this runtime; revoking it takes effect immediately. Treat it like a password.</DialogDescription></DialogHeader>
         <div className="flex items-center gap-2">
-          <code className="min-w-0 flex-1 truncate rounded-md border bg-muted px-2 py-1.5 font-mono text-xs" data-testid="token-value">{shown ? token?.token : `${token?.prefix ? `enig_rt_${token.prefix}_` : ""}${"•".repeat(24)}`}</code>
+          <code className="min-w-0 flex-1 truncate rounded-md border bg-muted px-2 py-1.5 font-mono text-xs" data-testid="token-value">{shown ? token?.token : `efb1.${"•".repeat(24)}`}</code>
           <Button size="sm" variant="outline" onClick={() => setShown((s) => !s)}>{shown ? "Hide" : "Reveal"}</Button>
           <Button size="sm" onClick={async () => { await navigator.clipboard.writeText(token!.token).then(() => toast.success("Key copied"), () => toast.error("Copy failed: reveal and copy manually")); }} data-testid="copy-token"><Copy aria-hidden />Copy</Button>
         </div>
@@ -98,7 +96,7 @@ export function CredentialsPanel({ runtime }: { runtime: Runtime }) {
       {creds.loading ? <Spinner /> : creds.error ? <ErrorState error={creds.error} onRetry={creds.refresh} /> : (
         <Table><TableHeader><TableRow><TableHead>Key</TableHead><TableHead>Created</TableHead><TableHead>Expires</TableHead><TableHead>Last used</TableHead><TableHead>State</TableHead></TableRow></TableHeader>
           <TableBody>{creds.data?.items.map((k) => (
-            <TableRow key={k.id}><TableCell className="font-mono text-xs">enig_rt_{k.prefix}_…</TableCell><TableCell className="tabular text-xs">{when(k.created_at, c.utc)}</TableCell><TableCell className="tabular text-xs">{when(k.expires_at, c.utc)}</TableCell><TableCell className="tabular text-xs">{when(k.last_used_at, c.utc)}</TableCell><TableCell>{k.revoked_at ? <span className="text-bad">Revoked</span> : new Date(k.expires_at) < new Date() ? <span className="text-warn">Expired</span> : <span className="text-ok">Active</span>}</TableCell></TableRow>
+            <TableRow key={k.id}><TableCell className="font-mono text-xs">identity {k.prefix}…</TableCell><TableCell className="tabular text-xs">{when(k.created_at, c.utc)}</TableCell><TableCell className="tabular text-xs">{when(k.expires_at, c.utc)}</TableCell><TableCell className="tabular text-xs">{when(k.last_used_at, c.utc)}</TableCell><TableCell>{k.revoked_at ? <span className="text-bad">Revoked</span> : new Date(k.expires_at) < new Date() ? <span className="text-warn">Expired</span> : <span className="text-ok">Active</span>}</TableCell></TableRow>
           ))}</TableBody></Table>
       )}
       <Dialog open={confirm !== null} onOpenChange={(o) => !o && setConfirm(null)}>

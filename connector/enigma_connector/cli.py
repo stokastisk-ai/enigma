@@ -52,7 +52,11 @@ OFFLINE_STAGES = ("nvml", "vllm")
 
 
 def build(cfg: Config, *, features=None, diag: DiagLog | None = None) -> Connector:
-    api = ApiClient(cfg)
+    if cfg.is_firebase:
+        from .firebase import FirebaseApi
+        api = FirebaseApi(cfg)                                                       # production: Firestore REST with the runtime's ID token
+    else:
+        api = ApiClient(cfg)                                                         # local FastAPI compatibility endpoint only
     spool = Spool(cfg.spool_dir or None, cfg.spool_max_bytes)
     if cfg.mode == "mock":
         mv = MockVllm()

@@ -49,3 +49,8 @@ test-results/
 /docs/RAILWAY_*.md
 /docs/*_PRIVATE.md
 /docs/OCI_DEPLOYMENT_REPORT.md
+
+# Firebase CLI local state
+.firebase/
+firebase-debug*.log
+firestore-debug*.log
