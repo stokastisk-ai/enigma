@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, Boxes, Cpu, Gauge, KeyRound, MessagesSquare, Server, Timer } from "lucide-react";
+import { Activity, Boxes, Cpu, Gauge, KeyRound, MessagesSquare, Server, Timer, UserRound } from "lucide-react";
 import { useTheme } from "next-themes";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -23,6 +23,7 @@ const MANAGE: NavItem[] = [
   { href: "/app/runtimes", label: "Runtimes", Icon: Server },
   { href: "/app/projects", label: "Projects", Icon: Boxes },
   { href: "/app/settings/api-keys", label: "API keys", Icon: KeyRound },
+  { href: "/app/settings/account", label: "Account", Icon: UserRound },
 ];
 export function AppSidebar({ authSlot }: { authSlot?: React.ReactNode }) {
   const path = usePathname();

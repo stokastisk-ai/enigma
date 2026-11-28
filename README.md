@@ -13,14 +13,17 @@ docs/kaggle/        the three canonical Kaggle notebooks (generated)
 ```
 
 ## Production (Firebase Spark)
-Console: https://engima-60fb0.web.app · Architecture: [docs/FIREBASE.md](docs/FIREBASE.md) · Deploy: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+Console: https://engima-60fb0.web.app — create an account with email, Google or GitHub; each account gets its own isolated workspace.
+Production = Firebase Hosting (static) + Firebase Auth + Cloud Firestore/Security Rules; inference = your Kaggle notebook via the connector.
+FastAPI is local-only (no hosted endpoint). Architecture: [docs/FIREBASE.md](docs/FIREBASE.md) · Deploy: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
 
 ## Local development
 ```bash
 python3.13 -m pip install -r apps/api/requirements-dev.txt nvidia-ml-py prometheus_client   # no venv/uv by policy
 python3.13 -m pytest --ignore=tests/firebase_emulator           # API (local), connector, SQL, notebooks
 firebase emulators:exec --only auth,firestore --project demo-enigma \
-  "npm --prefix firebase run test:rules && python3.13 -m pytest -q tests/firebase_emulator"   # rules + connector on the emulators
+  "npm --prefix firebase run test:rules && python3.13 -m pytest -q tests/firebase_emulator && npm --prefix apps/web run test:e2e"
+# rules + connector + browser suite on the emulators (run `npm --prefix apps/web run build:e2e` first)
 cd apps/web && npm ci && npm run typecheck && npm run lint && npm run test:unit && npx next build   # -> apps/web/out
 ```
 Mock data is always labelled **Synthetic** in the UI. Real GPU data requires notebook 03 in `docs/kaggle/diagnostics/`.

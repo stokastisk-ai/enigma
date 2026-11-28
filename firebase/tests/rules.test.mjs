@@ -17,6 +17,29 @@ const RT = { a: "rtUidA", b: "rtUidB", revoked: "rtUidRevoked", expired: "rtUidE
 
 function user(uid, verified = true) { return env.authenticatedContext(uid, { email: `${uid}@example.test`, email_verified: verified }).firestore(); }
 function runtime(uid) { return env.authenticatedContext(uid, {}).firestore(); }
+// a person signing in through one of the supported providers (token shaped like Firebase Auth's)
+function human(uid, { verified = true, provider = "password", email = `${uid}@example.test` } = {}) {
+  return env.authenticatedContext(uid, { email, email_verified: verified, firebase: { sign_in_provider: provider } }).firestore();
+}
+const DAY = () => Math.floor(Date.now() / 86400000);
+const selfProfile = (email, over = {}) => ({ email, displayName: "New Person", betaApproved: true, disabled: false, selfService: true, ownedWorkspaces: 0,
+  maxWorkspaces: 1, runtimesCreated: 0, maxRuntimes: 3, lastJobAt: null, jobDay: 0, jobsToday: 0, maxJobsPerDay: 100, createdAt: serverTimestamp(), ...over });
+function onboardBatch(db, uid, ws, { slug = `s-${ws.toLowerCase()}`, owned = 1 } = {}) {
+  const b = writeBatch(db);
+  b.set(doc(db, `workspaces/${ws}`), { name: "Personal", slug, createdBy: uid, createdAt: serverTimestamp() });
+  b.set(doc(db, `workspaces/${ws}/members/${uid}`), { uid, role: "owner", createdAt: serverTimestamp() });
+  b.set(doc(db, `slugs/${slug}`), { workspaceId: ws });
+  b.set(doc(db, `workspaces/${ws}/projects/p_${ws}`), { name: "Default", createdBy: uid, createdAt: serverTimestamp(), archivedAt: null });
+  b.update(doc(db, `users/${uid}`), { ownedWorkspaces: owned, lastWorkspaceId: ws });
+  return b;
+}
+function runtimeBatch(db, uid, ws, project, rtId, count, { counter = true } = {}) {
+  const b = writeBatch(db);
+  b.set(doc(db, `workspaces/${ws}/runtimes/${rtId}`), { projectId: project, name: "kaggle", isMock: false, servedModel: null, tp: null, pp: null, maxModelLen: null,
+    capabilities: {}, binaryIdentity: {}, lastHeartbeatAt: null, registeredAt: null, disabled: false, activeRunId: null, createdBy: uid, createdAt: serverTimestamp() });
+  if (counter) b.update(doc(db, `users/${uid}`), { runtimesCreated: count, lastRuntimeWs: ws, lastRuntimeId: rtId });
+  return b;
+}
 const anon = () => env.unauthenticatedContext().firestore();
 
 async function seed() {
@@ -50,7 +73,7 @@ async function seed() {
 }
 
 // a job exactly as the browser submits it, plus its companion writes, in one batch
-function submitBatch(db, uid, jobId, { ws = "wsA", conv = "cA", runtimeId = "rtA", projectId = "pA", maxTokens = 64, content = "hello" } = {}) {
+function submitBatch(db, uid, jobId, { ws = "wsA", conv = "cA", runtimeId = "rtA", projectId = "pA", maxTokens = 64, content = "hello", jobsToday = 1 } = {}) {
   const b = writeBatch(db);
   b.set(doc(db, `workspaces/${ws}/jobs/${jobId}`), {
     projectId, conversationId: conv, runtimeId, requestedBy: uid, status: "pending",
@@ -61,7 +84,7 @@ function submitBatch(db, uid, jobId, { ws = "wsA", conv = "cA", runtimeId = "rtA
   });
   b.set(doc(db, `workspaces/${ws}/conversations/${conv}/messages/u_${jobId}`), { role: "user", content, jobId, meta: {}, createdAt: serverTimestamp() });
   b.update(doc(db, `workspaces/${ws}/conversations/${conv}`), { updatedAt: serverTimestamp(), runtimeId });
-  b.update(doc(db, `users/${uid}`), { lastJobAt: serverTimestamp() });
+  b.update(doc(db, `users/${uid}`), { lastJobAt: serverTimestamp(), jobDay: DAY(), jobsToday });
   return b;
 }
 
@@ -364,4 +387,137 @@ test("no client may create workspaces data paths that the rules do not name", as
   await assertFails(setDoc(doc(user(U.owner), "workspaces/wsA/anything/x"), { a: 1 }));
   await assertFails(setDoc(doc(user(U.owner), "secrets/x"), { a: 1 }));
   await assertFails(getDoc(doc(user(U.owner), "users/uMember")));
+});
+
+// ------------------------------------------------------------------ public self-service sign-up (adversarial)
+test("sign-up: a verified human bootstraps exactly one restricted profile for itself", async () => {
+  const db = human("uNew");
+  await assertSucceeds(setDoc(doc(db, "users/uNew"), selfProfile("uNew@example.test")));
+  await assertFails(setDoc(doc(db, "users/uNew"), selfProfile("uNew@example.test")));                       // duplicate onboarding cannot overwrite
+  await assertFails(updateDoc(doc(db, "users/uNew"), { maxWorkspaces: 50 }));                                // limits are immutable
+  await assertFails(updateDoc(doc(db, "users/uNew"), { disabled: false, betaApproved: true, email: "x@y.z" }));
+  await assertSucceeds(getDoc(doc(db, "users/uNew")));
+  await assertFails(getDoc(doc(db, `users/${U.owner}`)));
+});
+
+test("sign-up: privileged, malformed or oversized profiles are rejected", async () => {
+  const db = human("uEvil");
+  const bad = [
+    { platformAdmin: true }, { isAdmin: true }, { maxWorkspaces: 5 }, { maxRuntimes: 100 }, { maxJobsPerDay: 100000 }, { ownedWorkspaces: -1 },
+    { selfService: false }, { disabled: true }, { betaApproved: "yes" }, { email: "someone-else@example.test" }, { displayName: "x".repeat(101) },
+    { jobsToday: 5 }, { createdAt: ts(now() - 1000) }, { lastWorkspaceId: "wsA" },
+  ];
+  for (const over of bad) await assertFails(setDoc(doc(db, "users/uEvil"), selfProfile("uEvil@example.test", over)));
+  const missing = selfProfile("uEvil@example.test"); delete missing.maxJobsPerDay;
+  await assertFails(setDoc(doc(db, "users/uEvil"), missing));
+});
+
+test("sign-up: user A cannot create or modify user B's profile", async () => {
+  const a = human("uA");
+  await assertFails(setDoc(doc(a, "users/uB"), selfProfile("uA@example.test")));
+  await assertFails(setDoc(doc(a, "users/uB"), selfProfile("uB@example.test")));
+  await assertFails(updateDoc(doc(a, `users/${U.member}`), { lastJobAt: serverTimestamp(), jobDay: DAY(), jobsToday: 1 }));
+});
+
+test("sign-up: unverified, anonymous, custom-token and runtime identities cannot bootstrap a human profile", async () => {
+  await assertFails(setDoc(doc(human("uUnv", { verified: false }), "users/uUnv"), selfProfile("uUnv@example.test")));
+  await assertFails(setDoc(doc(anon(), "users/anon"), selfProfile("anon@example.test")));
+  await assertFails(setDoc(doc(human("uCustom", { provider: "custom" }), "users/uCustom"), selfProfile("uCustom@example.test")));
+  await assertFails(setDoc(doc(human("uAnonProv", { provider: "anonymous" }), "users/uAnonProv"), selfProfile("uAnonProv@example.test")));
+  // a bound runtime identity, even with a (forged) verified email claim
+  await assertFails(setDoc(doc(human(RT.a, { email: "rt@example.test" }), `users/${RT.a}`), selfProfile("rt@example.test")));
+  // an unbound account on the runtime mail domain
+  const rtMail = "rt-1234-abcd@runtimes.demo-enigma.firebaseapp.com";
+  await assertFails(setDoc(doc(human("uRtMail", { email: rtMail }), "users/uRtMail"), selfProfile(rtMail)));
+});
+
+test("sign-up: OAuth providers (Google, GitHub) bootstrap like email/password", async () => {
+  await assertSucceeds(setDoc(doc(human("uG", { provider: "google.com" }), "users/uG"), selfProfile("uG@example.test")));
+  await assertSucceeds(setDoc(doc(human("uGh", { provider: "github.com" }), "users/uGh"), selfProfile("uGh@example.test")));
+  await assertFails(setDoc(doc(human("uGh2", { provider: "github.com", verified: false }), "users/uGh2"), selfProfile("uGh2@example.test")));
+});
+
+test("onboarding: a new user gets one isolated personal workspace; duplicate and existing-workspace joins are denied", async () => {
+  const db = human("uNew");
+  await assertFails(onboardBatch(db, "uNew", "wsEarly").commit());                                           // no profile yet
+  await assertSucceeds(setDoc(doc(db, "users/uNew"), selfProfile("uNew@example.test")));
+  await assertSucceeds(onboardBatch(db, "uNew", "wsMine").commit());
+  await assertSucceeds(getDoc(doc(db, "workspaces/wsMine")));
+  await assertSucceeds(getDoc(doc(db, "workspaces/wsMine/projects/p_wsMine")));
+  await assertFails(onboardBatch(db, "uNew", "wsSecond", { owned: 2 }).commit());                            // max 1 self-service workspace
+  // join an existing workspace as owner / member, directly or by re-creating it
+  await assertFails(setDoc(doc(db, "workspaces/wsA/members/uNew"), { uid: "uNew", role: "owner", createdAt: serverTimestamp() }));
+  await assertFails(setDoc(doc(db, "workspaces/wsB/members/uNew"), { uid: "uNew", role: "viewer", createdAt: serverTimestamp() }));
+  await assertFails(onboardBatch(db, "uNew", "wsA", { owned: 2 }).commit());
+  // the new tenant sees nothing of others
+  for (const p of ["workspaces/wsA", "workspaces/wsA/runtimes/rtA", "workspaces/wsA/conversations/cA", "workspaces/wsA/jobs/x", "workspaces/wsB/projects/pB"])
+    await assertFails(getDoc(doc(db, p)));
+  await assertFails(getDocs(collection(db, "workspaces/wsA/jobs")));
+  await assertFails(getDocs(collectionGroup(db, "jobs")));
+  await assertFails(getDocs(collectionGroup(db, "telemetry")));
+  await assertFails(getDocs(collection(db, "users")));
+  await assertFails(getDocs(collection(db, "runtimeIdentities")));
+});
+
+test("onboarding: a new user cannot submit jobs to an existing (shared) runtime or claim others' jobs", async () => {
+  const db = human("uNew");
+  await assertSucceeds(setDoc(doc(db, "users/uNew"), selfProfile("uNew@example.test")));
+  await assertFails(submitBatch(db, "uNew", "job-new-0001").commit());                                       // wsA/rtA
+  await assertFails(submitBatch(db, "uNew", "job-new-0002", { ws: "wsB", conv: "cB", runtimeId: "rtB", projectId: "pB" }).commit());
+  await seedJob("jShared");
+  await assertFails(updateDoc(doc(db, "workspaces/wsA/jobs/jShared"), { status: "cancelled", finishedAt: serverTimestamp(), cancelRequestedAt: serverTimestamp() }));
+});
+
+test("runtimes: owners create runtimes only with the counter; self-service cap is 3", async () => {
+  const db = human("uNew");
+  await assertSucceeds(setDoc(doc(db, "users/uNew"), selfProfile("uNew@example.test")));
+  await assertSucceeds(onboardBatch(db, "uNew", "wsMine").commit());
+  await assertFails(runtimeBatch(db, "uNew", "wsMine", "p_wsMine", "r0", 1, { counter: false }).commit());    // uncounted
+  await assertFails(runtimeBatch(db, "uNew", "wsMine", "p_wsMine", "r0", 5).commit());                       // counter skips
+  for (let i = 1; i <= 3; i++) await assertSucceeds(runtimeBatch(db, "uNew", "wsMine", "p_wsMine", `r${i}`, i).commit());
+  await assertFails(runtimeBatch(db, "uNew", "wsMine", "p_wsMine", "r4", 4).commit());                       // over the cap
+  await assertFails(runtimeBatch(db, "uNew", "wsA", "pA", "rX", 4).commit());                                // foreign workspace
+  // members (not admins) of an existing workspace cannot create runtimes there either
+  await assertFails(runtimeBatch(user(U.member), U.member, "wsA", "pA", "rM", 1).commit());
+  await assertSucceeds(runtimeBatch(user(U.owner), U.owner, "wsA", "pA", "rO", 1).commit());
+});
+
+test("job admission: per-UTC-day cap is enforced and cannot be self-raised or skipped", async () => {
+  await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), `users/${U.member}`), { jobDay: DAY(), jobsToday: 100, maxJobsPerDay: 100 }));
+  await assertFails(submitBatch(user(U.member), U.member, "job-cap-001", { jobsToday: 101 }).commit());
+  await assertFails(submitBatch(user(U.member), U.member, "job-cap-002", { jobsToday: 1 }).commit());          // cannot reset within the day
+  await assertFails(updateDoc(doc(user(U.member), `users/${U.member}`), { maxJobsPerDay: 1000 }));
+  await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), `users/${U.member}`), { jobsToday: 5 }));
+  await assertFails(submitBatch(user(U.member), U.member, "job-cap-003", { jobsToday: 5 }).commit());          // must count +1
+  await assertSucceeds(submitBatch(user(U.member), U.member, "job-cap-004", { jobsToday: 6 }).commit());
+  // a new day resets to 1
+  await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), `users/${U.owner}`), { jobDay: DAY() - 1, jobsToday: 100 }));
+  await assertSucceeds(submitBatch(user(U.owner), U.owner, "job-cap-005", { jobsToday: 1 }).commit());
+});
+
+test("job admission: malformed and oversized prompts are rejected", async () => {
+  await assertFails(submitBatch(user(U.member), U.member, "job-big-001", { content: "x".repeat(16001) }).commit());
+  await assertFails(submitBatch(user(U.member), U.member, "bad id!", {}).commit());
+  await assertFails(submitBatch(user(U.member), U.member, "job-big-002", { maxTokens: 0 }).commit());
+});
+
+test("stale runtime tokens and lease takeover are rejected", async () => {
+  await seedJob("jStale");
+  await assertFails(updateDoc(doc(runtime(RT.expired), "workspaces/wsA/jobs/jStale"), claimUpdate(1)));
+  await assertFails(updateDoc(doc(runtime(RT.revoked), "workspaces/wsA/jobs/jStale"), claimUpdate(1)));
+  await assertSucceeds(updateDoc(doc(runtime(RT.a), "workspaces/wsA/jobs/jStale"), claimUpdate(1, "inst-1")));
+  // a second worker of the same runtime cannot take over a live lease (neither re-claim nor renew under its own name)
+  await assertFails(updateDoc(doc(runtime(RT.a), "workspaces/wsA/jobs/jStale"), claimUpdate(2, "inst-2")));
+  await assertFails(updateDoc(doc(runtime(RT.a), "workspaces/wsA/jobs/jStale"), { leaseExpiresAt: lease(60), leaseOwner: "inst-2" }));
+  await assertFails(updateDoc(doc(runtime(RT.b), "workspaces/wsA/jobs/jStale"), { leaseExpiresAt: lease(60) }));
+  await assertSucceeds(updateDoc(doc(runtime(RT.a), "workspaces/wsA/jobs/jStale"), { leaseExpiresAt: lease(60) }));
+});
+
+test("disabled self-service accounts lose access immediately", async () => {
+  const db = human("uNew");
+  await assertSucceeds(setDoc(doc(db, "users/uNew"), selfProfile("uNew@example.test")));
+  await assertSucceeds(onboardBatch(db, "uNew", "wsMine").commit());
+  await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), "users/uNew"), { disabled: true }));
+  await assertFails(getDoc(doc(db, "workspaces/wsMine")));
+  await assertFails(updateDoc(doc(db, "users/uNew"), { disabled: false }));
 });
