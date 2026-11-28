@@ -5,7 +5,7 @@
  * roles, runtime scope and every job transition; this module only shapes data and applies UX validation.
  */
 import {
-  collection, collectionGroup, doc, getDoc, limit, limitToLast, onSnapshot, orderBy, query, serverTimestamp, Timestamp, where, writeBatch,
+  collection, collectionGroup, doc, getDoc, getDocs, limit, limitToLast, onSnapshot, orderBy, query, serverTimestamp, setDoc, Timestamp, where, writeBatch,
   type DocumentData, type DocumentSnapshot, type Query, type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { createUserWithEmailAndPassword, getAuth, signOut } from "firebase/auth";
@@ -13,6 +13,7 @@ import { deleteApp } from "firebase/app";
 import { auth, db, firebaseConfig, secondaryApp } from "./client";
 import { live } from "./live";
 import { bucketGpu, downsample, GPU_FIELDS, runSummary, vllmPoints } from "./series";
+import { nextJobCount, onboardingDecision, selfProfile, slugFor, type Profile } from "../auth/onboarding";
 
 export class RouteError extends Error {
   constructor(public status: number, public code: string, message: string, public extra: Record<string, unknown> = {}) { super(message); }
@@ -175,10 +176,16 @@ export async function route(method: "GET" | "POST", path: string, body: Record<s
       const project = s[1]; const ws = await wsOf("projects", project);
       if (s[2] === "runtimes" && method === "GET") return { items: await runtimesOf(ws, project) };
       if (s[2] === "runtimes" && method === "POST") {
-        const id = crypto.randomUUID(); const isMock = body?.is_mock === true;
-        await writeBatch(db()).set(doc(db(), `workspaces/${ws}/runtimes/${id}`), { projectId: project, name: String(body?.name ?? "").trim().slice(0, 80), isMock,
+        const id = crypto.randomUUID(); const isMock = body?.is_mock === true; const me = uid();
+        const prof = await getDoc(doc(db(), `users/${me}`));
+        const made = Number(prof.get("runtimesCreated") ?? 0), cap = Number(prof.get("maxRuntimes") ?? 10);
+        if (made >= cap) throw new RouteError(429, "runtime_limit", `Your account can create ${cap} runtimes. Ask the Enigma administrator for more.`);
+        const b = writeBatch(db());
+        b.set(doc(db(), `workspaces/${ws}/runtimes/${id}`), { projectId: project, name: String(body?.name ?? "").trim().slice(0, 80), isMock,
           servedModel: null, tp: null, pp: null, maxModelLen: null, capabilities: {}, binaryIdentity: {}, lastHeartbeatAt: null, registeredAt: null, disabled: false,
-          activeRunId: null, createdBy: uid(), createdAt: serverTimestamp() }).commit();
+          activeRunId: null, createdBy: me, createdAt: serverTimestamp() });
+        b.update(doc(db(), `users/${me}`), { runtimesCreated: made + 1, lastRuntimeWs: ws, lastRuntimeId: id });   // counted by the rules
+        await b.commit();
         remember("runtimes", id, ws);
         const credential = await issueIdentity(ws, project, id, isMock, Number(body?.expires_days ?? 30));
         return { runtime: rtView(id, { projectId: project, name: body?.name, isMock }), credential };
@@ -274,13 +281,34 @@ async function messages(ws: string, conv: string) {
   return rows.map((m) => ({ id: m.id, role: m.get("role"), content: m.get("content"), job_id: m.get("jobId") ?? null, created_at: iso(m.get("createdAt")) ?? new Date().toISOString(), meta: m.get("meta") ?? {} }));
 }
 
+/**
+ * Public self-service onboarding: (1) the caller's own restricted profile, (2) one personal workspace + owner membership + slug + default
+ * project + counter, in one atomic batch. Each step is idempotent and checked by the Security Rules; nothing here grants access to an
+ * existing workspace.
+ */
 async function createWorkspace(name: string) {
   const me = uid(); const n = name.trim().slice(0, 80);
   if (!n) throw new RouteError(422, "invalid", "name is required");
+  const user = auth().currentUser!;
+  if (!user.email) throw new RouteError(422, "missing_email", "Your sign-in did not provide an email address, so Enigma cannot create your account.");
+  // the rules read email_verified from the ID token: make sure the token reflects a verification done in another tab
+  if (!(await user.getIdTokenResult()).claims.email_verified) { await user.reload(); await user.getIdToken(true); }
+  if (!(await user.getIdTokenResult()).claims.email_verified) throw new RouteError(403, "email_unverified", "Verify your email address first, then try again.");
+  let userDoc = await getDoc(doc(db(), `users/${me}`));
+  const mine = (await getDocs(query(collectionGroup(db(), "members"), where("uid", "==", me)))).docs.map((m) => m.ref.parent.parent!.id);
+  let d = onboardingDecision(userDoc.exists() ? (userDoc.data() as Profile) : null, mine);
+  if (d.kind === "create_profile") {
+    try { await setDoc(doc(db(), `users/${me}`), selfProfile(user.email, user.displayName, serverTimestamp())); }
+    catch (e) { if ((e as { code?: string }).code === "permission-denied") throw new RouteError(403, "signup_denied", "Enigma could not create your profile. Verify your email and sign in again; runtime keys cannot sign up."); throw e; }
+    userDoc = await getDoc(doc(db(), `users/${me}`));
+    d = onboardingDecision(userDoc.data() as Profile, mine);
+  }
+  if (d.kind === "disabled") throw new RouteError(403, "account_disabled", "This account is disabled. Contact the Enigma administrator.");
+  if (d.kind === "inactive") throw new RouteError(403, "account_inactive", "This account is not active. Contact the Enigma administrator.");
+  if (d.kind === "limit_reached") throw new RouteError(409, "workspace_limit", "Your account already has its workspace. Ask an administrator for access to more.");
+  if (d.kind === "existing_workspace") return { workspace: { id: d.workspaceId }, existing: true };
   const ws = crypto.randomUUID(); const proj = crypto.randomUUID();
-  const slug = `${n.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "ws"}-${crypto.randomUUID().slice(0, 6)}`.replace(/^-/, "w");
-  const userDoc = await getDoc(doc(db(), `users/${me}`));
-  if (!userDoc.exists() || userDoc.get("betaApproved") !== true) throw new RouteError(403, "not_approved", "Your account is not approved for the private beta yet. Ask the Enigma administrator.");
+  const slug = slugFor(n, crypto.randomUUID());
   const b = writeBatch(db());
   b.set(doc(db(), `workspaces/${ws}`), { name: n, slug, createdBy: me, createdAt: serverTimestamp() });
   b.set(doc(db(), `workspaces/${ws}/members/${me}`), { uid: me, role: "owner", createdAt: serverTimestamp() });
@@ -326,9 +354,12 @@ async function submitJob(ws: string, conv: string, body: Record<string, unknown>
     assistantMessageId: null, userMessageId: `u_${idem}` });
   b.set(doc(db(), `workspaces/${ws}/conversations/${conv}/messages/u_${idem}`), { role: "user", content, jobId: idem, meta: {}, createdAt: serverTimestamp() });
   b.update(doc(db(), `workspaces/${ws}/conversations/${conv}`), { updatedAt: serverTimestamp(), runtimeId });
-  b.update(doc(db(), `users/${me}`), { lastJobAt: serverTimestamp() });
+  const prof = await getDoc(doc(db(), `users/${me}`));
+  const count = nextJobCount((prof.data() ?? {}) as { jobDay?: number; jobsToday?: number; maxJobsPerDay?: number });
+  if (!count) throw new RouteError(429, "daily_limit", `You reached today's limit of ${prof.get("maxJobsPerDay") ?? 100} prompts. It resets at 00:00 UTC.`);
+  b.update(doc(db(), `users/${me}`), { lastJobAt: serverTimestamp(), ...count });   // admission control, enforced by the rules
   try { await b.commit(); } catch (e) {
-    if ((e as { code?: string }).code === "permission-denied") throw new RouteError(429, "rate_limited", "Please wait a couple of seconds between prompts (or you lack the member role).");
+    if ((e as { code?: string }).code === "permission-denied") throw new RouteError(429, "rate_limited", "Please wait a couple of seconds between prompts (or you lack the member role, or today's limit was reached).");
     throw e;
   }
   remember("jobs", idem, ws);

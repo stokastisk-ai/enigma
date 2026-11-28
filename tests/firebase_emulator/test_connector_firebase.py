@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 import os
 import threading
 import urllib.request
@@ -104,8 +105,10 @@ def _submit(world, job_id, content="Say hi"):
         s.write(f"workspaces/{WS}/conversations/c1/messages/u_{job_id}", {"role": "user", "content": content, "jobId": job_id, "meta": {}, "createdAt": SERVER_TIME},
                 mask=False, exists=False),
         s.write(f"workspaces/{WS}/conversations/c1", {"updatedAt": SERVER_TIME, "runtimeId": RT}),
-        s.write(f"users/{world['uid']}", {"lastJobAt": SERVER_TIME}),
+        # admission control (rules): 2 s gap + per-UTC-day counter, exactly as lib/auth/onboarding.ts nextJobCount computes it
+        s.write(f"users/{world['uid']}", {"lastJobAt": SERVER_TIME, "jobDay": int(time.time() // 86400), "jobsToday": world.setdefault("jobs_today", 0) + 1}),
     ])
+    world["jobs_today"] += 1
 
 
 class _EchoLlm:

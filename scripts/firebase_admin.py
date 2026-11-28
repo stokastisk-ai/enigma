@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Enigma trusted local administration CLI (owner workstation only). Uses the owner's `firebase login`; bypasses Security Rules by design.
 
-  approve-user EMAIL [--workspace WS --role viewer|member|admin|owner]   private-beta approval (+ optional membership)
+  approve-user EMAIL [--workspace WS --role viewer|member|admin|owner]   (re)activate a profile (+ optional membership of an EXISTING workspace)
+  set-limits EMAIL [--workspaces N] [--runtimes N] [--jobs-per-day N]     raise/lower self-service limits (users cannot change them)
   set-member WS EMAIL ROLE | remove-member WS EMAIL                      membership management (clients can never do this)
   disable-user EMAIL | enable-user EMAIL                                 Auth disable + profile flag (rules deny immediately)
   runtimes WS                                                            list runtime identities of a workspace (no secrets exist to show)
@@ -52,6 +53,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("approve-user"); a.add_argument("email"); a.add_argument("--workspace"); a.add_argument("--role", choices=ROLES, default="member")
+    a = sub.add_parser("set-limits"); a.add_argument("email"); a.add_argument("--workspaces", type=int); a.add_argument("--runtimes", type=int); a.add_argument("--jobs-per-day", type=int)
     a = sub.add_parser("set-member"); a.add_argument("workspace"); a.add_argument("email"); a.add_argument("role", choices=ROLES)
     a = sub.add_parser("remove-member"); a.add_argument("workspace"); a.add_argument("email")
     a = sub.add_parser("disable-user"); a.add_argument("email")
@@ -76,6 +78,15 @@ def main() -> int:
         if x.workspace:
             commit([set_write(f"workspaces/{x.workspace}/members/{u['localId']}", {"uid": u["localId"], "role": x.role, "createdAt": now()})])
         print(f"approved {u['localId'][:8]}…" + (f" as {x.role} in {x.workspace}" if x.workspace else ""))
+    elif x.cmd == "set-limits":
+        u = lookup(x.email)
+        if get_doc(f"users/{u['localId']}") is None:
+            raise AdminError("no profile yet: the person must finish sign-up (or use approve-user)")
+        fields = {k: v for k, v in (("maxWorkspaces", x.workspaces), ("maxRuntimes", x.runtimes), ("maxJobsPerDay", x.jobs_per_day)) if v is not None}
+        if not fields or any(v < 0 or v > 10000 for v in fields.values()):
+            raise AdminError("give at least one limit in 0..10000")
+        patch(f"users/{u['localId']}", fields)
+        print("ok", fields)
     elif x.cmd == "set-member":
         u = lookup(x.email)
         if get_doc(f"workspaces/{x.workspace}") is None:

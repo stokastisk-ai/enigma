@@ -75,6 +75,9 @@
           }
         ]
       }
+    ],
+    "predeploy": [
+      "node scripts/check_hosting_bundle.mjs"
     ]
   },
   "emulators": {

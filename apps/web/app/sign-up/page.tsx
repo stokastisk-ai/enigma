@@ -1,6 +1,6 @@
-import { RequestAccess } from "@/components/enigma/auth-forms";
+import { AuthForms } from "@/components/enigma/auth-forms";
 
-/** Private beta: no self-service sign-up page (and Firestore rules deny every account that the administrator has not approved). */
+/** Public self-service sign-up (email/password, Google, GitHub). A new account only ever gets its own empty workspace. */
 export default function SignUpPage() {
-  return <RequestAccess />;
+  return <AuthForms mode="sign-up" />;
 }

@@ -3,7 +3,7 @@
 ## Architecture
 ```
 Browser (static Next.js on Firebase Hosting)
-   │  Firebase Auth (email/password; Google optional)            ┌────────────────────────────────────────────┐
+   │  Firebase Auth (email/password, Google, GitHub; public sign-up) ┌────────────────────────────────────────────┐
    └─ Firestore Web SDK (user ID token) ───────────────────────► │ Cloud Firestore (Standard, nam5)           │
                                                                 │   firestore.rules = the authorisation layer │
 Kaggle 2×T4 notebook                                            │   (membership, roles, runtime scope, job   │
@@ -18,9 +18,9 @@ No Cloud Functions, App Hosting, Cloud Run, Cloud Storage or Realtime Database: 
 ## What replaced the FastAPI server
 | Former server capability | Firebase Spark replacement |
 |---|---|
-| user auth (Better Auth / Neon) | Firebase Authentication; access additionally needs an admin-approved `/users/{uid}` (`betaApproved`) and a workspace membership |
+| user auth (Better Auth / Neon) | Firebase Authentication (email/password, Google, GitHub). A verified person bootstraps its own restricted `/users/{uid}` and one personal workspace; existing workspaces need a membership granted by the admin CLI |
 | tenancy checks in FastAPI | Security Rules (`hasRole(ws, role)` on every path) |
-| `enigma_submit_job` | one atomic batch: job (id = idempotency key) + user message + conversation touch + per-user 2 s throttle stamp |
+| `enigma_submit_job` | one atomic batch: job (id = idempotency key) + user message + conversation touch + per-user admission counter (≥ 2 s gap, ≤ `maxJobsPerDay` per UTC day) |
 | `enigma_claim_job` (`FOR UPDATE SKIP LOCKED`) | connector query + commit with `updateTime` precondition; rules: addressed runtime only, `attempt` = old+1 (fencing token), bounded lease |
 | `enigma_append_events` | one immutable event-batch doc (id = firstSeq) + job update in one commit; rules: firstSeq = lastEventSeq+1, count matches, ≤64 events, lease held |
 | `enigma_complete_job` (server re-hash) | assistant message `a_<job>` + job `succeeded` in one commit; rules verify `sha256(content)` = `result.textSha256` and `finalSeq` = `lastEventSeq` |
@@ -31,7 +31,27 @@ No Cloud Functions, App Hosting, Cloud Run, Cloud Storage or Realtime Database: 
 | daily prune cron | `scripts/firebase_admin.py prune` (owner, dry run by default); Spark has no managed TTL |
 | backups | `scripts/firebase_admin.py backup` (local JSON); managed export/PITR need billing |
 
-**Unavailable / local-only (no trusted server on Spark):** active-jobs-per-runtime/user caps (replaced by a per-user 2 s submit throttle and the job/event caps), server-side verification that the final text equals the concatenated stream events (the runtime that produced the text writes it; rules verify the hash it declares), membership management and beta approval (admin CLI only), Auth-user disable/delete (admin CLI).
+**Unavailable / local-only (no trusted server on Spark):** active-jobs-per-runtime caps (replaced by per-user admission control: ≥ 2 s between submissions and a per-UTC-day cap, plus per-job event caps), server-side verification that the final text equals the concatenated stream events (see *Trusted-runtime boundary* in SECURITY.md), membership of existing workspaces and limit increases (admin CLI only), Auth-user disable/delete (admin CLI).
+
+## Public sign-up and onboarding
+1. Sign up at `/sign-up` with email/password (verification email sent), Google, or GitHub. Firebase Auth runs with *one account per email
+   address*: a second provider for an existing address is **linked** after the person signs in with the original method; it never becomes a
+   second identity. Unverified addresses (e.g. many GitHub sign-ins) must be verified before any data access.
+2. `/onboarding` writes the caller's own profile (`selfService: true`, `maxWorkspaces 1`, `maxRuntimes 3`, `maxJobsPerDay 100`; the rules
+   accept exactly this shape, only for `request.auth.uid`, only for verified `password`/`google.com`/`github.com` sign-ins that are not runtime
+   identities), then one atomic batch: workspace + owner membership + slug + default project + counter. Re-running it returns the existing workspace.
+3. A new account can reach nothing else: memberships of existing workspaces, higher limits and re-activation are admin-CLI operations
+   (`set-member`, `set-limits`, `disable-user` / `enable-user`).
+
+## Sign-in providers (Firebase console, no billing)
+* **Email/Password**: enabled; email-enumeration protection on; email-link sign-in off.
+* **Google**: enabled with the project's auto-created web OAuth client; support email set on the consent screen.
+* **GitHub**: OAuth App owned by the owner — Homepage `https://engima-60fb0.web.app`, Authorization callback
+  `https://engima-60fb0.firebaseapp.com/__/auth/handler` (the handler on the configured `authDomain`). The client secret is entered only in the
+  Firebase console; it is never in this repository, a `NEXT_PUBLIC_` variable or a notebook.
+* The web build must declare its providers: `NEXT_PUBLIC_FIREBASE_AUTH_PROVIDERS=password,google.com,github.com`. `next.config.ts` fails a
+  production build if the list is missing or invalid, and refuses `NEXT_PUBLIC_FIREBASE_EMULATORS=1` unless the project id starts with `demo-`.
+* Pop-up sign-in is primary; a blocked pop-up falls back to redirect sign-in. Phone/SMS and Identity Platform upgrades are not used.
 
 ## Firestore schema (all workspace data under `workspaces/{ws}`)
 `users/{uid}` · `slugs/{slug}` · `runtimeIdentities/{authUid}` · `workspaces/{ws}` → `members/{uid}`, `projects/{p}`, `runtimes/{rt}`, `runs/{run}`,
@@ -43,3 +63,10 @@ Connector defaults on Firebase: heartbeat 60 s (1 write), telemetry batch 30 s (
 stream flush 1 s (2 writes per flush). A 12 h Kaggle session ≈ 720 heartbeats + 1,440 telemetry writes + ~3–14k poll reads. Browsers use shared
 `onSnapshot` listeners, so a poll is a memory read and only changed documents are billed. App-side numbers are estimates; the Firebase usage
 dashboard is authoritative. `RESOURCE_EXHAUSTED` is surfaced as "free daily quota used up"; billing is never enabled as a recovery.
+
+Public accounts: sign-up costs ~4 reads + 6 writes (profile, workspace batch); each prompt costs 1 extra read (admission counter) and its batch
+of 4 writes plus the runtime's stream writes. The per-user cap (default 100 prompts/day) and the 3-runtime cap bound one account's write volume;
+a flood of accounts is bounded by Firebase Auth's own sign-up limits and email verification, and can be cut off with `disable-user`. When a
+daily quota is exhausted, writes fail until 00:00 Pacific; the app shows the quota message and nothing is retried in a loop.
+Firebase App Check is **not enforced**: the Python Kaggle connector has no supported attestation provider, and enforcing it would block
+runtimes. App Check would complement, not replace, Auth + Security Rules.

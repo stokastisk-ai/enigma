@@ -2,14 +2,19 @@ rules_version = '2';
 
 // Enigma — production Cloud Firestore Security Rules (Firebase Spark, no trusted server).
 // Deny by default. Every allowed write is a narrowly specified state transition that replaces one of the former
-// FastAPI routes or PL/pgSQL functions (db/migrations/0002_job_functions.sql). Privileged operations (beta approval,
-// membership changes, Auth user disable/import, data migration) run only in the trusted local admin CLI, which uses the
-// owner's Google credentials and bypasses these rules by design.
+// FastAPI routes or PL/pgSQL functions (db/migrations/0002_job_functions.sql). Privileged operations (membership of an
+// EXISTING workspace, limit increases, Auth user disable/import, data migration) run only in the trusted local admin CLI,
+// which uses the owner's Google credentials and bypasses these rules by design.
 //
 // Identities:
-//   * user    = Firebase Auth user with a verified email AND a /users/{uid} doc created by the admin CLI (private beta).
+//   * human   = Firebase Auth user signed in with password / google.com / github.com, verified email, not a runtime identity.
+//   * user    = human with an active /users/{uid} profile. Public self-service sign-up creates its own profile with fixed,
+//               low limits (1 workspace, 3 runtimes, 100 jobs/UTC day); the fields that grant anything are immutable to the user.
+//               Migrated / admin-created profiles may carry other limits. disabled=true (admin CLI) revokes access immediately.
 //   * runtime = Firebase Auth user bound by /runtimeIdentities/{uid} (created by a workspace admin) to exactly one
 //               workspace/project/runtime; revocation is immediate (revoked=true is checked on every request).
+// A new user can only ever reach data in the personal workspace it creates; membership of any existing workspace is
+// granted solely by the admin CLI, so public sign-up never exposes existing workspaces, runtimes or jobs.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -26,7 +31,18 @@ service cloud.firestore {
     function rank(r) {
       return r == 'owner' ? 4 : (r == 'admin' ? 3 : (r == 'member' ? 2 : (r == 'viewer' ? 1 : 0)));
     }
-    // a human user: verified email + admin-approved profile. Runtime identities never satisfy this.
+    // a person signing in for themselves (eligible to bootstrap a profile). Runtime identities are password users on the
+    // never-verified `runtimes.` mail domain AND are bound in /runtimeIdentities; either fact excludes them.
+    function isHuman() {
+      return signedIn() && request.auth.token.email_verified == true && request.auth.token.email is string
+        && request.auth.token.firebase.sign_in_provider in ['password', 'google.com', 'github.com']
+        && !request.auth.token.email.lower().matches('.*@runtimes[.].*')
+        && !exists(identPath(me()));
+    }
+    // UTC day number used by the daily job-admission cap
+    function dayNo() { return math.floor(request.time.toMillis() / 86400000); }
+    // a human user: verified email + active profile (betaApproved is the historical name of the "active" flag). Runtime
+    // identities never satisfy this.
     function isUser() {
       return signedIn() && request.auth.token.email_verified == true && exists(userPath(me()))
         && get(userPath(me())).data.betaApproved == true && get(userPath(me())).data.disabled != true;
@@ -57,13 +73,39 @@ service cloud.firestore {
     function changedOnly(ks) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(ks); }
     function leaseOk(t) { return t is timestamp && t > request.time && t <= request.time + duration.value(120, 's'); }
 
-    // ------------------------------------------------------------------ users / approval (admin CLI writes)
+    // ------------------------------------------------------------------ users
     match /users/{uid} {
       allow read: if signedIn() && me() == uid;
-      // self-service fields only: per-user job throttle stamp, workspace-creation counter (validated with the workspace batch)
+      // public self-service bootstrap: exactly one profile per verified human, only for itself, with fixed limits and no
+      // privileged fields (there is no platform-admin flag anywhere in these rules: platform administration is the local CLI).
+      // `create` cannot overwrite an existing profile, so repeating onboarding is harmless.
+      allow create: if isHuman() && me() == uid
+        && request.resource.data.keys().hasOnly(['email', 'displayName', 'betaApproved', 'disabled', 'selfService', 'ownedWorkspaces', 'maxWorkspaces',
+                                                 'runtimesCreated', 'maxRuntimes', 'lastJobAt', 'jobDay', 'jobsToday', 'maxJobsPerDay', 'createdAt'])
+        && request.resource.data.keys().hasAll(['email', 'displayName', 'betaApproved', 'disabled', 'selfService', 'ownedWorkspaces', 'maxWorkspaces',
+                                                'runtimesCreated', 'maxRuntimes', 'lastJobAt', 'jobDay', 'jobsToday', 'maxJobsPerDay', 'createdAt'])
+        && request.resource.data.email == request.auth.token.email && optStr(request.resource.data.displayName, 100)
+        && request.resource.data.betaApproved == true && request.resource.data.disabled == false && request.resource.data.selfService == true
+        && request.resource.data.ownedWorkspaces == 0 && request.resource.data.maxWorkspaces == 1
+        && request.resource.data.runtimesCreated == 0 && request.resource.data.maxRuntimes == 3
+        && request.resource.data.lastJobAt == null && request.resource.data.jobDay == 0 && request.resource.data.jobsToday == 0
+        && request.resource.data.maxJobsPerDay == 100 && request.resource.data.createdAt == request.time;
+      // self-service counters only, each validated together with the write it accounts for (same batch)
       allow update: if isUser() && me() == uid && (
-        (changedOnly(['lastJobAt']) && request.resource.data.lastJobAt == request.time
-          && (resource.data.get('lastJobAt', null) == null || request.time > resource.data.lastJobAt + duration.value(2, 's')))
+        // job admission: >= 2 s between submissions AND at most maxJobsPerDay per UTC day (default 100)
+        (changedOnly(['lastJobAt', 'jobDay', 'jobsToday']) && request.resource.data.lastJobAt == request.time
+          && (resource.data.get('lastJobAt', null) == null || request.time > resource.data.lastJobAt + duration.value(2, 's'))
+          && request.resource.data.jobDay == dayNo()
+          && request.resource.data.jobsToday == (resource.data.get('jobDay', 0) == dayNo() ? resource.data.get('jobsToday', 0) + 1 : 1)
+          && request.resource.data.jobsToday <= resource.data.get('maxJobsPerDay', 100))
+        // runtime creation counter (default cap 10 for migrated/admin profiles, 3 for self-service ones)
+        || (changedOnly(['runtimesCreated', 'lastRuntimeWs', 'lastRuntimeId'])
+          && request.resource.data.runtimesCreated == resource.data.get('runtimesCreated', 0) + 1
+          && request.resource.data.runtimesCreated <= resource.data.get('maxRuntimes', 10)
+          && request.resource.data.lastRuntimeWs is string && request.resource.data.lastRuntimeId is string
+          && !exists(runtimePath(request.resource.data.lastRuntimeWs, request.resource.data.lastRuntimeId))
+          && existsAfter(runtimePath(request.resource.data.lastRuntimeWs, request.resource.data.lastRuntimeId))
+          && getAfter(runtimePath(request.resource.data.lastRuntimeWs, request.resource.data.lastRuntimeId)).data.createdBy == uid)
         || (changedOnly(['ownedWorkspaces', 'lastWorkspaceId'])
           && request.resource.data.ownedWorkspaces == resource.data.get('ownedWorkspaces', 0) + 1
           && request.resource.data.ownedWorkspaces <= resource.data.get('maxWorkspaces', 5)
@@ -147,7 +189,9 @@ service cloud.firestore {
           && request.resource.data.maxModelLen == null && request.resource.data.capabilities == {} && request.resource.data.binaryIdentity == {}
           && request.resource.data.lastHeartbeatAt == null && request.resource.data.registeredAt == null
           && request.resource.data.disabled == false && request.resource.data.activeRunId == null
-          && request.resource.data.createdBy == me() && request.resource.data.createdAt == request.time;
+          && request.resource.data.createdBy == me() && request.resource.data.createdAt == request.time
+          // counted against the creator's runtime cap in the same batch
+          && getAfter(userPath(me())).data.get('lastRuntimeId', null) == rt && getAfter(userPath(me())).data.lastRuntimeWs == ws;
         allow update: if
           // admin: disable (one-way) or rename
           (hasRole(ws, 'admin') && (

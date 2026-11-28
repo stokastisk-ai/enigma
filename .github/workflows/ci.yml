@@ -37,7 +37,10 @@ jobs:
           java-version: "21"
       - run: pip install -r apps/api/requirements-dev.txt
       - run: npm ci --prefix firebase --no-audit --no-fund
-      - run: npx --yes firebase-tools@15.36.0 emulators:exec --only auth,firestore --project demo-enigma "npm --prefix firebase run test:rules && python -m pytest -q tests/firebase_emulator"
+      - run: npm ci --prefix apps/web --no-audit --no-fund
+      - run: npm --prefix apps/web run build:e2e      # static export wired to the emulators (demo-enigma); never deployed
+      # rules + connector integration + browser sign-up/sign-in/onboarding/isolation (system Chrome, emulated OAuth IdP)
+      - run: npx --yes firebase-tools@15.36.0 emulators:exec --only auth,firestore --project demo-enigma "npm --prefix firebase run test:rules && python -m pytest -q tests/firebase_emulator && npm --prefix apps/web run test:e2e"
 
   web:
     runs-on: ubuntu-24.04
@@ -56,3 +59,4 @@ jobs:
       - run: npm run lint
       - run: npm run test:unit
       - run: npx next build      # static export (out/); public Firebase config is injected only by the owner's deploy step
+      - run: NEXT_PUBLIC_FIREBASE_API_KEY=x NEXT_PUBLIC_FIREBASE_AUTH_PROVIDERS=password,sms npx next build && exit 1 || echo "provider guard rejects an invalid list"
