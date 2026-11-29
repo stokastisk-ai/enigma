@@ -25,7 +25,6 @@ next-env.d.ts
 reports/
 playwright-report/
 /build/
-.aws-sam/
 test-results/
 # editor / OS
 .DS_Store
@@ -36,9 +35,6 @@ test-results/
 *.backup-*
 .claude/settings.local.json
 
-# private AWS discovery metadata
-/.enigma-local/
-.neon
 
 # private operating material (owner-approved removal from the public tree 2026-11-28; private copies live outside the repo)
 /skills.md

@@ -11,14 +11,14 @@ Kaggle 2×T4 notebook                                            │   (membersh
    enigma_connector (FirebaseApi)                               │    payload bounds, append-only audit)       │
    │  Identity Toolkit REST: runtime identity sign-in/refresh   └────────────────────────────────────────────┘
    └─ Firestore REST (runtime ID token; rules apply) ─────────────────────────────▲
-Owner workstation: scripts/firebase_admin.py, scripts/firebase_migrate_postgres.py (owner `firebase login`; bypasses rules by design)
+Owner workstation: scripts/firebase_admin.py (owner `firebase login`; bypasses rules by design)
 ```
 No Cloud Functions, App Hosting, Cloud Run, Cloud Storage or Realtime Database: none are needed and the first three require Blaze.
 
 ## What replaced the FastAPI server
 | Former server capability | Firebase Spark replacement |
 |---|---|
-| user auth (Better Auth / Neon) | Firebase Authentication (email/password, Google, GitHub). A verified person bootstraps its own restricted `/users/{uid}` and one personal workspace; existing workspaces need a membership granted by the admin CLI |
+| user auth (former self-hosted auth) | Firebase Authentication (email/password, Google, GitHub). A verified person bootstraps its own restricted `/users/{uid}` and one personal workspace; existing workspaces need a membership granted by the admin CLI |
 | tenancy checks in FastAPI | Security Rules (`hasRole(ws, role)` on every path) |
 | `enigma_submit_job` | one atomic batch: job (id = idempotency key) + user message + conversation touch + per-user admission counter (≥ 2 s gap, ≤ `maxJobsPerDay` per UTC day) |
 | `enigma_claim_job` (`FOR UPDATE SKIP LOCKED`) | connector query + commit with `updateTime` precondition; rules: addressed runtime only, `attempt` = old+1 (fencing token), bounded lease |

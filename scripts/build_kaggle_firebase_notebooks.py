@@ -48,10 +48,7 @@ def prelude(name: str, expect: str, mode: str, no_inputs: bool) -> str:
            'assert RUNTIME_TRANSPORT in ("none", "firebase"), RUNTIME_TRANSPORT\n'
            'EXPERIMENT = ("build5" if EXPECT == "gpu" else "no-sdk") + "-" + VALIDATION_MODE \\\n')
     s = s.replace(old, new)
-    s = s.replace('_SECRET_RE = re.compile(r"(?:enig_rt_|edx_)', '_SECRET_RE = re.compile(r"efb1\\.[A-Za-z0-9_-]{16,}|(?:enig_rt_)')
-    s = s.replace("Remote diagnostic markers (OCI deployment)", "Remote diagnostic markers (Firestore, via the runtime identity)")
-    s = s.replace("durable_begin: the window starts only after the OCI deployment acknowledged", "durable_begin: the window starts only after Firestore acknowledged")
-    assert "oci" not in s.lower().replace("ociated", ""), "prelude still mentions OCI"
+    assert "oci" not in s.lower().replace("ociated", ""), "prelude mentions a retired provider"
     return s
 
 

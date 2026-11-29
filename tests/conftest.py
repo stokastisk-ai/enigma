@@ -51,7 +51,7 @@ def _install() -> None:
 _install()
 
 # ---- network guard: tests may talk to loopback / unix sockets only (moto and the fake IDP/servers need nothing else).
-# This also means no test can ever reach a real AWS endpoint, whatever credentials or mocks are (mis)configured.
+# This also means no test can ever reach a real cloud endpoint, whatever credentials or mocks are (mis)configured.
 import socket  # noqa: E402
 
 _LOOPBACK = ("127.", "::1", "localhost", "0.0.0.0", "::")

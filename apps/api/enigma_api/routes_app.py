@@ -1,4 +1,4 @@
-"""User plane: Neon-authenticated (via the Next.js BFF). Membership is checked on EVERY route; non-members get 404."""
+"""User plane: Firebase-authenticated (ID token). Membership is checked on EVERY route; non-members get 404."""
 from __future__ import annotations
 
 import hashlib

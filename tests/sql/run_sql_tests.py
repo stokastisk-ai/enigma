@@ -5,7 +5,7 @@ and removes itself; it listens on a unix socket only, never a TCP port.
 
     python3.13 tests/sql/run_sql_tests.py
 
-Requires PostgreSQL server binaries. Local evidence only; Neon is verified separately by the live checks.
+Requires PostgreSQL server binaries. Local evidence only (production data lives in Cloud Firestore).
 """
 from __future__ import annotations
 

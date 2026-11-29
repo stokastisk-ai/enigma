@@ -96,7 +96,7 @@ class Settings(BaseSettings):
             elif h > datetime.now(timezone.utc) + timedelta(days=7, hours=1):
                 problems.append("ENIGMA_RETENTION_HOLD_UNTIL may be at most 7 days ahead (bounded migration hold)")
         if self.dev_auth and (prod or self.env not in ("development", "test")):
-            problems.append("ENIGMA_DEV_AUTH must not be enabled in production/Railway/non-dev environments")
+            problems.append("ENIGMA_DEV_AUTH must not be enabled in production or non-dev environments")
         if self.dev_auth and len(self.dev_jwt_secret) < 32:
             problems.append("ENIGMA_DEV_JWT_SECRET must be at least 32 characters when dev auth is on")
         if prod:

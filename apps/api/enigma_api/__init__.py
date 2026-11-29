@@ -1,2 +1,2 @@
-"""Enigma control-plane API (runs as a long-lived container on Railway that sleeps when idle; never a GPU worker)."""
+"""Enigma control-plane API (LOCAL development / compatibility interface only; production is Firebase Spark and has no Python server)."""
 __version__ = "0.1.0"

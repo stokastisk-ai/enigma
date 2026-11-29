@@ -1,10 +1,10 @@
--- Enigma core schema, PORTABLE PostgreSQL (Neon / local)..
+-- Enigma core schema, PORTABLE PostgreSQL (local compatibility store)..
 -- Design notes:
---   * no RLS policies, no auth.jwt(), no realtime.* : authorization is enforced by the FastAPI layer (verified Neon Auth identity ->
+--   * no RLS policies, no auth.jwt(), no realtime.* : authorization is enforced by the FastAPI layer (verified Firebase identity ->
 --     membership -> explicit workspace/runtime ids), and the SQL functions in 0002 re-check those ids against the rows.
 --     Browsers NEVER connect to the database, so there is no browser-facing policy surface to protect.
 --   * no pgcrypto: gen_random_uuid() and sha256() are built into PostgreSQL 13+/11+.
---   * identity column `user_id`/`created_by`/`actor` holds the provider-namespaced subject (e.g. 'neon:<sub>').
+--   * identity column `user_id`/`created_by`/`actor` holds the provider-namespaced subject (e.g. a Firebase uid).
 --   * one least-privilege application role, enigma_app (NOLOGIN group role; grant it to the real login role out of band).
 -- Apply to a DEDICATED Enigma database only. Never to another project's database.
 

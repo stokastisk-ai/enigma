@@ -99,18 +99,18 @@ _SUBJECT = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 def _valid_subject(sub: Any) -> str:
     """A verified token must still carry a usable subject. An empty/odd `sub` would collapse every such user into one identity (and so one tenant);
-    ':' is excluded so a token can never forge the `neon:` namespace prefix. Neon subs are UUIDs, which this accepts."""
+    ':' is excluded so a token can never forge a namespaced subject (e.g. `runtime:`). Firebase uids are accepted."""
     if not isinstance(sub, str) or not _SUBJECT.fullmatch(sub):
         raise ApiError(401, "unauthorized", "authentication required", headers={"www-authenticate": "Bearer"})
     return sub
 
 
 class JwksCache:
-    """Neon Auth signing keys with safe rotation.
+    """Firebase Auth (securetoken) signing keys with safe rotation.
 
-    * Normal mode: keys are fetched from the Auth URL's public JWKS endpoint (HTTPS, short timeout) on first use, then cached.
+    * Normal mode: keys are fetched from Google's public securetoken JWKS endpoint (HTTPS, short timeout) on first use, then cached.
     * An unknown ``kid`` triggers ONE refresh attempt, throttled to once per ``min_refresh_s`` (a flood of forged ``kid`` values cannot hammer
-      the JWKS endpoint or add latency to every request). The published key set replaces the cache, so a key Neon retired is dropped
+      the JWKS endpoint or add latency to every request). The published key set replaces the cache, so a key Google retired is dropped
       at the next successful refresh (a known ``kid`` also triggers a refresh once the cache is older than ``ttl_s``).
     * A failed refresh never widens trust: existing keys are kept, unknown kids still fail.
     Not a secret: JWKS documents contain public keys only.
