@@ -1,4 +1,4 @@
-"""PostgreSQL store (Neon / any vanilla PostgreSQL 14+) using psycopg 3 and the portable schema in db/migrations/.
+"""PostgreSQL store (local / any vanilla PostgreSQL 14+) using psycopg 3 and the portable schema in db/migrations/.
 
 Security model: the API connects as a LOGIN role that is a member of ``enigma_app`` (least privilege, no RLS bypass needed because no RLS
 exists in the portable schema). Authorisation is done by the FastAPI layer before any call; the SQL functions then re-check tenant /
@@ -27,8 +27,8 @@ from .base import StoreUnavailable      # same 503 mapping in the routes
 log = logging.getLogger("enigma.postgres")
 
 IDLE_PROBE_S = 30.0
-IDLE_RECYCLE_S = 120.0      # idle longer than this: close and reopen (a suspended Neon compute or frozen container has dropped it anyway)
-CONNECT_ATTEMPTS = 3        # bounded retries so a cold Neon compute (scale-to-zero wake-up) is not surfaced as a 503
+IDLE_RECYCLE_S = 120.0      # idle longer than this: close and reopen (a restarted server or suspended laptop has dropped it anyway)
+CONNECT_ATTEMPTS = 3        # bounded retries so a database that is still starting is not surfaced as a 503
 _CRED_PUBLIC = "id,workspace_id,project_id,runtime_id,prefix,scopes,created_by,created_at,expires_at,revoked_at,last_used_at"
 
 
@@ -45,7 +45,7 @@ def _clean(v: Any) -> Any:
 
 def _with_ca_bundle(dsn: str) -> str:
     """``sslmode=verify-ca/verify-full`` without an explicit ``sslrootcert``: use certifi's bundle. psycopg's bundled libpq does not find an OS
-    trust store, and the slim Railway image has none. A DSN that sets sslrootcert itself (or does not verify) is returned unchanged."""
+    trust store, and minimal container images may have none. A DSN that sets sslrootcert itself (or does not verify) is returned unchanged."""
     if "sslmode=verify-" not in dsn or "sslrootcert" in dsn:
         return dsn
     try:
@@ -74,7 +74,7 @@ class PostgresStore(Store):
 
     def _ensure(self) -> psycopg.Connection:
         """Return a healthy connection. Opening is retried once (nothing has been sent yet). A connection idle longer than
-        IDLE_PROBE_S (a suspended Neon compute or a slept container may hold a dead socket) is probed with a harmless `select 1` and replaced if dead."""
+        IDLE_PROBE_S (a restarted server may leave a dead socket) is probed with a harmless `select 1` and replaced if dead."""
         now = time.monotonic()
         if self._conn is not None and not self._conn.closed:
             idle = now - self._last_used

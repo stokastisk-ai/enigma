@@ -216,11 +216,16 @@ def test_oversized_vllm_metrics_are_refused_not_buffered(monkeypatch):
 
 # --------------------------------------------------------------------------------------------- offline probes (no network, no token)
 class FakeNvml:
-    def __init__(self, fail_after=None):
+    """`stop_after` ends the probe after that many sample() calls via its stop event, so assertions depend on the number of iterations, not on
+    how many iterations a loaded machine manages inside a wall-clock window (the cause of the earlier intermittent failures)."""
+    def __init__(self, fail_after=None, stop=None, stop_after=None):
         self.n, self.fail_after, self._unsupported = 0, fail_after, {(0, "pcie_rx")}
+        self.stop, self.stop_after = stop, stop_after
     def inventory(self): return [{"index": 0, "name": "FAKE T4", "memory_total_mib": 15360.0}, {"index": 1, "name": "FAKE T4", "memory_total_mib": 15360.0}]
     def sample(self):
         self.n += 1
+        if self.stop is not None and self.stop_after and self.n >= self.stop_after:
+            self.stop.set()
         if self.fail_after and self.n > self.fail_after:
             raise OSError("driver went away")
         return [{"mem_used_mib": 100.0 * (i + 1), "temp_c": 40.0, "power_w": 20.0, "util_gpu_pct": 1.0} for i in range(2)]
@@ -228,15 +233,17 @@ class FakeNvml:
 
 def test_nvml_probe_runs_in_a_background_thread_without_touching_the_network(tmp_path):
     d = DiagLog(tmp_path / "p.jsonl")
-    res = run_local_nvml(FakeNvml(), d, threading.Event(), interval_s=0.01, duration_s=0.15)
-    assert res["samples"] >= 5 and res["errors"] == 0 and res["unsupported_counters"] == ["gpu0:pcie_rx"]
+    stop = threading.Event()
+    res = run_local_nvml(FakeNvml(stop=stop, stop_after=6), d, stop, interval_s=0.01, duration_s=30.0)   # 30 s is only a safety bound
+    assert res["samples"] == 6 and res["errors"] == 0 and res["unsupported_counters"] == ["gpu0:pcie_rx"]
     ev = [json.loads(line) for line in (tmp_path / "p.jsonl").read_text().splitlines()]
     assert ev[0]["event"] == "nvml_inventory" and ev[-1]["event"] == "nvml_probe_done"
 
 
 def test_nvml_probe_records_a_failing_sample_and_keeps_going(tmp_path):
-    res = run_local_nvml(FakeNvml(fail_after=2), DiagLog(tmp_path / "p.jsonl"), threading.Event(), interval_s=0.01, duration_s=0.12)
-    assert res["samples"] == 2 and res["errors"] >= 1
+    stop = threading.Event()
+    res = run_local_nvml(FakeNvml(fail_after=2, stop=stop, stop_after=4), DiagLog(tmp_path / "p.jsonl"), stop, interval_s=0.01, duration_s=30.0)
+    assert res["samples"] == 2 and res["errors"] == 2                               # failures are recorded and the probe keeps sampling
 
 
 def test_vllm_probe_reports_an_unreachable_server_without_raising(tmp_path):
