@@ -1,5 +1,5 @@
 /** Session-aware polling. Kaggle sessions are 1-2 h; while no runtime is live the console must not keep hammering the API (each request is billed). */
-export type SessionStatus = "online" | "stale" | "offline" | "never_connected" | undefined | null;
+export type SessionStatus = "online" | "stale" | "offline" | "never_connected" | "disabled" | undefined | null;
 
 export const RUNTIME_POLL_LIVE_MS = 5_000;
 export const RUNTIME_POLL_IDLE_MS = 30_000;   // only used to notice that a session has (re)started

@@ -13,6 +13,11 @@ Diagnostic stages (``--stage``) switch the connector's subsystems on one at a ti
     upload-once  registration + local sampling for --duration seconds, then exactly ONE telemetry upload
     telemetry    registration + heartbeat + continuous sampling and upload (no job claiming)
     full         everything (the default, identical to the previous behaviour)
+    smoke        everything, meant for a SHORT run that the supervisor ends (SIGTERM) as soon as the evidence it needs is in the log
+                 (enigma_connector.stage_runner QUICK_SMOKE); behaves exactly like full
+
+``--status-file PATH`` (any stage that talks to Enigma) atomically rewrites a small secret-free JSON status every few seconds: run/runtime ids,
+registration scope, last acknowledged heartbeat, counters. The notebook's live-connector controls read it; it never contains the key.
 
 Real GPU telemetry only ever comes from NVML in ``--mode stokastisk``; ``--mode mock`` is always labelled mock end to end. A stage never changes that."""
 from __future__ import annotations
@@ -20,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import signal
 import sys
 import threading
@@ -47,6 +53,7 @@ STAGES: dict[str, frozenset[str]] = {
     "upload-once": frozenset({"gpu", "vllm"}),            # sample only; stop() performs the single final upload
     "telemetry": frozenset({"heartbeat", "gpu", "vllm", "upload"}),
     "full": FEATURES,
+    "smoke": FEATURES,
 }
 OFFLINE_STAGES = ("nvml", "vllm")
 
@@ -145,6 +152,25 @@ def _probe_failed(stage: str, e: Exception) -> int:
     return EXIT_FATAL
 
 
+STATUS_EVERY_S = 5.0
+
+
+def write_status(path: str | None, c: Connector | None, state: str, stage: str, **extra) -> None:
+    """Atomic (tmp + rename) secret-free status for a supervising notebook. Never raises."""
+    if not path or c is None:
+        return
+    rec = {"state": state, "stage": stage, "pid": os.getpid(), "updated_at": time.time(), "runtime_id": c.runtime_id, "run_id": c.run_id,
+           "is_mock": c.is_mock, **{k: v for k, v in (c.registration or {}).items()}, "last_heartbeat_ok": c.last_heartbeat_ok,
+           "stats": dict(c.stats), "fatal": None if c.fatal is None else type(c.fatal).__name__, **extra}
+    try:
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(rec, fh, default=str)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="enigma_connector")
     ap.add_argument("--mode", choices=["mock", "stokastisk"], default=None)
@@ -161,6 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--diag-log", default=None, help="append-only JSONL, fsynced per line, secrets redacted")
     g.add_argument("--faulthandler-log", default=None, help="file that receives every thread's stack on a fatal signal")
     g.add_argument("--hang-dump-s", type=float, default=0.0, help="also dump all thread stacks this often (finds hangs)")
+    g.add_argument("--status-file", default=None, help="secret-free JSON status, rewritten atomically every few seconds")
     a = ap.parse_args(argv)
     try:                                                                           # 0 keeps its meaning: run until SIGTERM/SIGINT (or register-only exit)
         a.duration = finite_number("--duration", a.duration, maximum=86400.0, allow_minimum=True)
@@ -225,10 +252,16 @@ def main(argv: list[str] | None = None) -> int:
             code = EXIT_API
             return code
         logging.getLogger("enigma").info("connected as runtime %s (%s mode, stage %s); Ctrl-C to stop", c.runtime_id, cfg.mode, a.stage)
+        write_status(a.status_file, c, "running", a.stage)
         if a.stage != "register":
             deadline = None if a.duration <= 0 else time.monotonic() + a.duration
+            next_status = time.monotonic() + STATUS_EVERY_S
             while not stop.is_set() and not c.stop_event.is_set() and (deadline is None or time.monotonic() < deadline):
                 stop.wait(0.5)
+                if time.monotonic() >= next_status:
+                    write_status(a.status_file, c, "running", a.stage)
+                    next_status = time.monotonic() + STATUS_EVERY_S
+        write_status(a.status_file, c, "stopping", a.stage)
         t0 = time.monotonic()
         c.stop()
         diag.emit("stopped", took_s=round(time.monotonic() - t0, 2), stats=dict(c.stats))
@@ -236,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
             c.gpu.close()
         c.spool.cleanup_if_empty()
         code = EXIT_FATAL if c.fatal else EXIT_OK
+        write_status(a.status_file, c, "stopped", a.stage, exit_code=code)
         return code
     except SystemExit as e:                                                        # e.g. build() refusing a forbidden local GPU
         if isinstance(e.code, int):

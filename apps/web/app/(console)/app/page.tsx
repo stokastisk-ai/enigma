@@ -7,6 +7,7 @@ import { ChartCard, Sparkline, TimeSeries, VramBars, gpuSeries, mergeGpu, vllmRo
 import { useConsole } from "@/components/enigma/console-context";
 import { EmptyState, ErrorState, Freshness, ProvenanceBadge, RuntimeStatusBadge, StaleBanner, fmt } from "@/components/enigma/status";
 import { useGpuMetrics, useOverview } from "@/components/enigma/use-metrics";
+import { shortId } from "@/lib/firebase/runtime-state";
 
 function Stat({ label, value, sub, spark }: { label: string; value: React.ReactNode; sub?: React.ReactNode; spark?: React.ReactNode }) {
   return (
@@ -33,9 +34,10 @@ export default function Overview() {
   return (
     <div className="flex flex-col gap-4">
       <StaleBanner updatedAt={ov.updatedAt} error={ov.error} />
+      {ov.data.telemetry_error ? <ErrorState error={ov.data.telemetry_error} title="Telemetry could not be loaded" onRetry={ov.refresh} /> : null}
       <div className="flex flex-wrap items-center gap-2">
         <h1 className="text-lg font-semibold">Overview</h1>
-        {rt ? <><RuntimeStatusBadge status={rt.status} /><span className="text-sm text-muted-foreground">{rt.name} · {rt.served_model ?? "no model reported"}{rt.tp ? ` · TP${rt.tp}/PP${rt.pp}` : ""}{rt.max_model_len ? ` · ctx ${rt.max_model_len}` : ""}</span></> : null}
+        {rt ? <><RuntimeStatusBadge status={rt.status} /><span className="min-w-0 break-words text-sm text-muted-foreground">{rt.name} <span className="tabular" title={rt.id}>({shortId(rt.id)})</span> · {rt.served_model ?? "no model reported"}{rt.tp ? ` · TP${rt.tp}/PP${rt.pp}` : ""}{rt.max_model_len ? ` · ctx ${rt.max_model_len}` : ""}</span></> : null}
         <span className="ml-auto flex items-center gap-2"><ProvenanceBadge p={ov.data.provenance} /></span>
       </div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

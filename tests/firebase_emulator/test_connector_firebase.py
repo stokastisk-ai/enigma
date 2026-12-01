@@ -252,3 +252,62 @@ def test_unbound_firebase_user_cannot_act_as_runtime(world):
         api.post("/api/v1/runtimes/register", {"is_mock": False, "served_model": "m", "gpus": [], "sdk": {}, "capabilities": {}})
     with pytest.raises(ApiError):
         api.post(f"/api/v1/runtimes/{RT}/heartbeat")
+
+
+# ------------------------------------------------------------------ 2026-12-01: verified registration, run closure, scope, project isolation
+def _register(api):
+    return api.post("/api/v1/runtimes/register", {"is_mock": False, "served_model": "Qwen/Qwen2.5-0.5B-Instruct", "tp": 1, "pp": 1, "max_model_len": 2048,
+                                                  "gpus": [], "sdk": {}, "capabilities": {}})
+
+
+def test_registration_is_verified_by_read_after_write_and_reports_scope(world):
+    api = FirebaseApi(_cfg(world["token"]))
+    events = []
+    api.on_event = lambda name, **f: events.append(name)
+    reg = _register(api)
+    assert reg["verified"] is True and reg["workspace_id"] == WS and reg["project_id"] == PRJ and reg["runtime_name"] == "kaggle"
+    assert events[:3] == ["registration_started", "registration_committed", "registration_verified"]
+    rt = world["admin"].get(f"workspaces/{WS}/runtimes/{RT}")
+    run = world["admin"].get(f"workspaces/{WS}/runs/{reg['run_id']}")
+    assert rt["activeRunId"] == reg["run_id"] and rt["projectId"] == PRJ and run["projectId"] == PRJ and run["runtimeId"] == RT and run["status"] == "active"
+    who = api.whoami()
+    assert who["runtime_project_id"] == PRJ and who["active_run_id"] == reg["run_id"] and api.scope_problems(who) == []
+
+
+def test_a_clean_stop_ends_the_run_and_history_stays(world):
+    api = FirebaseApi(_cfg(world["token"]))
+    first = _register(api)["run_id"]
+    assert api.end_run("ended") is True
+    assert world["admin"].get(f"workspaces/{WS}/runs/{first}")["status"] == "ended"
+    assert api.end_run("ended") is False                                      # idempotent: an ended run is never rewritten (rules: active only)
+    second = _register(api)["run_id"]                                         # a new session keeps the older run readable as history
+    assert world["admin"].get(f"workspaces/{WS}/runs/{first}")["status"] == "ended"
+    assert world["admin"].get(f"workspaces/{WS}/runs/{second}")["status"] == "active"
+
+
+def test_registration_verification_rejects_a_document_from_another_project(world):
+    api = FirebaseApi(_cfg(world["token"]))
+    reg = _register(api)
+    world["admin"].commit([world["admin"].write(f"workspaces/{WS}/runtimes/{RT}", {"projectId": "another-project"})])   # simulated drift (admin only)
+    with pytest.raises(ApiError) as e:
+        api.verify_registration(reg["run_id"])
+    assert e.value.code == "registration_unverified" and "projectId" in e.value.message
+    assert any("runtime document project" in p for p in api.scope_problems())
+
+
+def test_a_job_for_another_project_runtime_is_never_claimed(world):
+    """Same workspace, same display name, different runtime id: a job for runtime B is invisible to runtime A's connector."""
+    a = world["admin"]
+    now = datetime.now(timezone.utc)
+    a.commit([a.write(f"workspaces/{WS}/projects/p2", {"name": "kaggle", "createdBy": world["uid"], "createdAt": now, "archivedAt": None}, mask=False),
+              a.write(f"workspaces/{WS}/runtimes/rt2", {"projectId": "p2", "name": "kaggle", "isMock": False, "servedModel": None, "tp": None, "pp": None,
+                                                         "maxModelLen": None, "capabilities": {}, "binaryIdentity": {}, "lastHeartbeatAt": None, "registeredAt": None,
+                                                         "disabled": False, "activeRunId": None, "createdBy": world["uid"], "createdAt": now}, mask=False),
+              a.write(f"workspaces/{WS}/jobs/job-other-rt", {"projectId": "p2", "conversationId": "c1", "runtimeId": "rt2", "requestedBy": world["uid"], "status": "pending",
+                                                              "request": {"messages": [], "maxTokens": 8, "temperature": 0.0, "model": None}, "attempt": 0, "maxAttempts": 2,
+                                                              "leaseOwner": None, "leaseExpiresAt": None, "lastEventSeq": 0, "eventCount": 0, "textChars": 0, "createdAt": now},
+                      mask=False)])
+    api = FirebaseApi(_cfg(world["token"]))
+    _register(api)
+    assert api.post("/api/v1/jobs/claim", {"lease_seconds": 30})["job"] is None
+    assert a.get(f"workspaces/{WS}/jobs/job-other-rt")["status"] == "pending"

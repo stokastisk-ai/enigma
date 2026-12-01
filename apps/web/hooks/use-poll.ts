@@ -17,10 +17,15 @@ export function usePoll<T>(fetcher: ((signal: AbortSignal) => Promise<T>) | null
   const fetcherRef = useRef(fetcher);
   const nextRef = useRef(nextIntervalMs);
   const dataRef = useRef<T | null>(null);
+  const keyRef = useRef<string | null>(null);
   useEffect(() => { fetcherRef.current = fetcher; nextRef.current = nextIntervalMs; });          // keep the latest fetcher without restarting the poller
   const refresh = useCallback(() => setTick((t) => t + 1), []);
 
   useEffect(() => {
+    // A new scope (project / runtime / range) must never show the previous scope's data, not even as "stale".
+    const key = JSON.stringify(deps);
+    if (keyRef.current !== null && keyRef.current !== key) { dataRef.current = null; setData(null); setError(null); setUpdatedAt(null); }
+    keyRef.current = key;
     if (!fetcherRef.current) { setLoading(false); return; }
     let cancelled = false;
     const ctl = new AbortController();

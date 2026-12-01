@@ -19,6 +19,8 @@ from typing import Any, Callable
 
 _REDACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"enig_rt_[a-z0-9]{8}_[A-Za-z0-9_-]{6,}"), "enig_rt_<redacted>"),
+    (re.compile(r"efb1\.[A-Za-z0-9_-]{8,}"), "efb1.<redacted>"),                        # Enigma Firebase runtime key (contains a password)
+    (re.compile(r"\bAMf-v[A-Za-z0-9_-]{20,}"), "<refresh-token-redacted>"),             # Google securetoken refresh token
     (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}"), "Bearer <redacted>"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}"), "<jwt-redacted>"),
     (re.compile(r"postgres(?:ql)?://\S+", re.IGNORECASE), "<dsn-redacted>"),

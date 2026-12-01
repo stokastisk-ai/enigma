@@ -58,6 +58,21 @@ No Cloud Functions, App Hosting, Cloud Run, Cloud Storage or Realtime Database: 
 `conversations/{c}/messages/{m}`, `jobs/{j}/events/{firstSeq}`, `telemetry/{rt}_{batch}`, `diagnostics/{attempt}_{seq}`, `audit/{id}`.
 Composite indexes: `firebase/firestore.indexes.json` (job claim, lease reclaim, telemetry by project/run, conversations, runs, identities).
 
+**Single source of truth.** `firestore.rules` and `firestore.indexes.json` are owned by the private repository
+`stokastisk-ai/firebase`; `firebase/` here holds byte-identical copies pinned by `firebase/config-lock.json` (checked by
+`tests/test_firebase_config_lock.py`; the Firebase repository's CI checks the other direction). Hosting is still deployed from here.
+
+**Query → index coverage.** `scripts/audit_firestore_indexes.py` catalogues every Firestore query shape in `apps/web/lib/firebase/router.ts`
+and `connector/enigma_connector/firebase.py` and derives the composite index each needs; CI runs it statically, and
+`--live` (owner workstation) proves every required index is READY in production. Note: `limitToLast()` runs with every order direction
+reversed, so the dashboard's telemetry window needs `telemetry (projectId ASC, lastAt DESC)`; its absence caused the 2026-11-30
+"The query requires an index" errors on /app, /app/gpus and /app/inference.
+
+**Runtime identity.** Runtime names are not unique. The console treats the document id as authoritative, shows the first 8 characters of
+the runtime, project and workspace ids, forgets a persisted runtime that is not in the current project, and shows a banner with a switch
+button when a runtime is online in another project of the workspace. The connector verifies its registration by reading the runtime and
+run documents back with its own identity and marks its run `ended` on a clean stop.
+
 ## Quota budget (Spark: 50k reads, 20k writes, 20k deletes per day; 1 GiB)
 Connector defaults on Firebase: heartbeat 60 s (1 write), telemetry batch 30 s (1 write), claim poll 3 s hot / 15 s idle (1 read per empty query),
 stream flush 1 s (2 writes per flush). A 12 h Kaggle session ≈ 720 heartbeats + 1,440 telemetry writes + ~3–14k poll reads. Browsers use shared

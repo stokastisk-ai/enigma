@@ -4,6 +4,7 @@ import { usePathname } from "next/navigation";
 import { Activity, Boxes, Cpu, Gauge, KeyRound, MessagesSquare, Server, Timer, UserRound } from "lucide-react";
 import { useTheme } from "next-themes";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
+import { shortId } from "@/lib/firebase/runtime-state";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
@@ -32,7 +33,8 @@ export function AppSidebar({ authSlot }: { authSlot?: React.ReactNode }) {
   const active = (href: string, exact?: boolean) => (exact ? path === href : path === href || path.startsWith(`${href}/`));
   const wsItems = (c.workspaces ?? []).map((w) => ({ value: w.id, label: w.name }));
   const projItems = c.projects.map((p) => ({ value: p.id, label: p.name }));
-  const rtItems = c.runtimes.map((r) => ({ value: r.id, label: `${r.name}${r.is_mock ? " (mock)" : ""}` }));
+  // names are not unique: the label always carries the short document id
+  const rtItems = c.runtimes.map((r) => ({ value: r.id, label: `${r.name} · ${shortId(r.id)}${r.is_mock ? " (mock)" : ""}` }));
 
   return (
     <Sidebar collapsible="icon">

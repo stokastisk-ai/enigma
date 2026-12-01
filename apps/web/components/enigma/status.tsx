@@ -1,18 +1,20 @@
 "use client";
 import { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, CircleSlash, FlaskConical, Loader2, WifiOff } from "lucide-react";
+import { AlertTriangle, Ban, CheckCircle2, CircleSlash, ExternalLink, FlaskConical, Loader2, WifiOff } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { Provenance, RuntimeStatus } from "@/lib/types";
 import type { ApiFailure } from "@/lib/api";
+import { categoryOf } from "@/lib/errors";
 
 const RT: Record<RuntimeStatus, { label: string; cls: string; Icon: typeof CheckCircle2 }> = {
   online: { label: "Online", cls: "border-ok/40 text-ok", Icon: CheckCircle2 },
   stale: { label: "Stale", cls: "border-warn/50 text-warn", Icon: AlertTriangle },
   offline: { label: "Offline", cls: "border-bad/50 text-bad", Icon: WifiOff },
   never_connected: { label: "Never connected", cls: "border-border text-muted-foreground", Icon: CircleSlash },
+  disabled: { label: "Disabled", cls: "border-border text-muted-foreground", Icon: Ban },
 };
 
 /** Status is always icon + text, never colour alone. */
@@ -46,14 +48,27 @@ export function Freshness({ ageS, className }: { ageS: number | null | undefined
   return <span className={cn("tabular text-xs", kind === "live" ? "text-ok" : kind === "stale" ? "text-warn" : "text-muted-foreground", className)} data-testid="freshness" data-kind={kind}>{text}</span>;
 }
 
-export function ErrorState({ error, onRetry, title = "Could not load data" }: { error: ApiFailure; onRetry?: () => void; title?: string }) {
+/** Bounded error card: a short categorised message, optional index link, and collapsible sanitised details. Never overflows horizontally. */
+export function ErrorState({ error, onRetry, title = "Could not load data" }: { error: Pick<ApiFailure, "message" | "code" | "extra"> & { correlationId?: string }; onRetry?: () => void; title?: string }) {
+  const category = categoryOf(error.code, error.extra);
+  const detail = typeof error.extra?.detail === "string" ? error.extra.detail : null;
+  const indexUrl = typeof error.extra?.index_url === "string" && error.extra.index_url.startsWith("https://console.firebase.google.com/") ? error.extra.index_url : null;
   return (
-    <Alert variant="destructive" role="alert" data-testid="error-state">
+    <Alert variant="destructive" role="alert" data-testid="error-state" data-category={category} className="min-w-0 max-w-full overflow-hidden">
       <AlertTriangle aria-hidden />
-      <AlertTitle>{title}</AlertTitle>
-      <AlertDescription className="flex flex-wrap items-center gap-2">
-        <span>{error.message}{error.correlationId ? <span className="tabular text-xs opacity-70"> · ref {error.correlationId.slice(0, 8)}</span> : null}</span>
-        {onRetry ? <Button size="xs" variant="outline" onClick={onRetry}>Retry</Button> : null}
+      <AlertTitle className="break-words">{title}</AlertTitle>
+      <AlertDescription className="flex min-w-0 flex-col items-start gap-2">
+        <span className="min-w-0 max-w-full break-words [overflow-wrap:anywhere]">{error.message}{error.correlationId ? <span className="tabular text-xs opacity-70"> · ref {error.correlationId.slice(0, 8)}</span> : null}</span>
+        <span className="flex flex-wrap items-center gap-2">
+          {onRetry ? <Button size="xs" variant="outline" onClick={onRetry}>Retry</Button> : null}
+          {indexUrl ? <a className="inline-flex items-center gap-1 text-xs underline" href={indexUrl} target="_blank" rel="noopener noreferrer" data-testid="index-link">Create the index in the Firebase console (project administrators)<ExternalLink aria-hidden className="size-3" /></a> : null}
+        </span>
+        {detail || error.code ? (
+          <details className="w-full min-w-0 text-xs" data-testid="error-details">
+            <summary className="cursor-pointer select-none opacity-80">Technical details</summary>
+            <pre className="mt-1 max-h-40 w-full overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 text-[11px]">{`category: ${category}\ncode: ${error.code}${detail ? `\n${detail}` : ""}`}</pre>
+          </details>
+        ) : null}
       </AlertDescription>
     </Alert>
   );

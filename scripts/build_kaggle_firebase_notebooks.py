@@ -4,8 +4,9 @@
   01_enigma_kaggle_platform_firebase_diagnostics   CPU only: environment, bounded HTTPS reachability, runtime credential, authorised and
                                                    unauthorised Firestore access, durable diagnostic events. No Stokastisk, no CUDA, no LLM.
   02_stokastisk_build5_kaggle_t4_validation        GPU: independent Stokastisk build-5 validation (exact wheel, real inference). No Enigma traffic.
-  03_enigma_stokastisk_build5_firebase_integration GPU: build-5 + the Enigma Firebase connector: identity, register, heartbeat, telemetry, a real
-                                                   Playground job (atomic claim -> streamed events -> completion), safe shutdown.
+  03_enigma_stokastisk_build5_firebase_integration GPU: build-5 + the Enigma Firebase connector: production readiness (scope + index) before
+                                                   the GPU, QUICK_SMOKE, a LIVE_PLAYGROUND background connector for real interactive prompts,
+                                                   safe shutdown, per-layer acceptance (cells: scripts/kaggle_cells/nb03_firebase.py).
 
     python3.13 scripts/build_kaggle_firebase_notebooks.py --rev <40-hex enigma commit containing connector/enigma_connector/firebase.py>
 
@@ -16,6 +17,7 @@ in the Enigma console for one runtime; no Google service account, Admin SDK key,
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 from pathlib import Path
@@ -23,6 +25,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "docs" / "kaggle" / "diagnostics"
 CELLS = json.loads((ROOT / "scripts" / "kaggle_cells" / "stokastisk_build5_cells.json").read_text())
+_spec = importlib.util.spec_from_file_location("nb03_firebase", ROOT / "scripts" / "kaggle_cells" / "nb03_firebase.py")
+NB03 = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(NB03)                                                      # notebook 03 cells (2026-12-01 live-connector redesign)
 N1, N2, N3 = ("01_enigma_kaggle_platform_firebase_diagnostics", "02_stokastisk_build5_kaggle_t4_validation", "03_enigma_stokastisk_build5_firebase_integration")
 NAMES = (N1, N2, N3)
 
@@ -230,59 +235,6 @@ mark("verdict", step="overall", status=outcome, steps=got)
 print(json.dumps(got, indent=1), f"\nVERDICT overall: {outcome}", flush=True)
 '''
 
-NB03_GATE = r'''# 03-1. Firebase gate BEFORE any GPU work: the key signs in, is bound to a REAL runtime, Firestore acknowledges a durable marker.
-api = firebase_api()
-verdict("runtime_token_preflight", "PASS", "ENIGMA_RUNTIME_TOKEN present, efb1 format, project engima-60fb0 (value never shown)")
-try:
-    who = api.whoami()
-except Exception as e:                                                            # noqa: BLE001
-    verdict("runtime_identity", "FAIL", f"identity rejected: {type(e).__name__} {redact(str(e))[:160]}")
-if who["is_mock"]:
-    verdict("runtime_identity", "FAIL", "this key belongs to a MOCK runtime; notebook 03 needs a real GPU runtime key")
-verdict("runtime_identity", "PASS", f"runtime {who['runtime_id'][:8]}… (real), Firestore backend")
-first = rcheck("diag_endpoint", "nb03_begin", stage="gate", note="firebase integration")
-verdict("diag_endpoint", "PASS", f"durable marker acknowledged (seq {first.get('seq')})")
-'''
-
-NB03_STAGES = r'''# 03-6. Connector stages: one SUPERVISED subprocess each (never this kernel), bounded durations, Firebase quota-safe cadence (heartbeat 60 s,
-# telemetry batch every 30 s, claim poll 3-15 s). Offline stages first; a queued Playground job would make the idle "jobs" stage fail: submit NOTHING
-# until stage "full" prints its banner.
-from enigma_connector.stage_runner import run_stage, MarkerLog
-from enigma_connector import serverctl
-INTERVAL_ARGS = ("--gpu-interval", "1.0", "--vllm-interval", "2.0", "--upload-interval", "30.0")
-ORDER = ("nvml", "vllm", "register", "heartbeat", "jobs", "telemetry", "full")
-DURATION = {"nvml": 30, "vllm": 30, "register": 0, "heartbeat": 130, "jobs": 45, "telemetry": 100, "full": 420}
-
-
-def token_getter():
-    t, res = get_runtime_token()
-    if t is None:
-        raise ValueError(f"ENIGMA_RUNTIME_TOKEN {res['code']}")
-    return t
-
-
-def stage(name):
-    prev = ORDER[:ORDER.index(name)]
-    require("local_inference", "runtime_identity", *[f"stage_{p}" for p in prev])
-    assert server.health(), "local vLLM unhealthy"
-    cloud = name not in ("nvml", "vllm")
-    rcheck(f"stage_{name}_marker", f"before_stage_{name}", stage=name, phase="before")
-    res = run_stage(name, token_getter=token_getter if cloud else None, vllm_url=server.base_url, model=MODEL, tp=1, server=server, duration=DURATION[name],
-                    workdir=f"{ATTEMPT_DIR}/stages", extra_args=INTERVAL_ARGS, markers=MarkerLog(f"{ATTEMPT_DIR}/markers.jsonl", echo=print))
-    stats = (res.get("summary") or {}).get("stats") or {}
-    extra_ok, why = True, ""
-    if name == "jobs":
-        extra_ok, why = stats.get("jobs_done") == 0 and stats.get("jobs_failed") == 0, "job stage must stay idle"
-    if name == "full":
-        extra_ok, why = (stats.get("jobs_done") or 0) >= 1 and stats.get("jobs_failed") == 0, "at least one real Playground job must complete"
-    failed = [c[0] for c in res["checks"] if not c[1]] + ([why] if not extra_ok else [])
-    status = "PASS" if res["passed"] and extra_ok else "FAIL"
-    rmark(f"after_stage_{name}", stage=name, phase="after", exit_code=res["exit"]["returncode"], verdict=status, stats=stats)
-    verdict(f"stage_{name}", status, f"rc={res['exit']['returncode']} failed={failed}", run_id=(res.get("summary") or {}).get("run_id"), stats=stats)
-    return res
-'''
-
-
 def nb_01() -> list[dict]:
     return [
         md("# 01. Kaggle platform + Firebase diagnostics (CPU only)\nA troubleshooting control: **no Stokastisk, no CUDA, no LLM**. Accelerator = **None**, "
@@ -336,54 +288,32 @@ def nb_02() -> list[dict]:
 
 
 def nb_03() -> list[dict]:
-    overall = r'''# 03-9. OVERALL acceptance (this session's verdicts only). PASS needs every step, a real completed Playground job and a durable final marker.
-REQUIRED = ["runtime_token_preflight", "runtime_identity", "diag_endpoint", "environment", "wheel_verified", "install", "server_start", "local_inference",
-            "connector_fetch", *[f"stage_{s_}" for s_ in ORDER], "server_shutdown"]
-got = {s_: RESULTS.get(s_, {}).get("status", "NOT_RUN") for s_ in REQUIRED}
-outcome = "PASS" if all(v == "PASS" for v in got.values()) else ("FAIL" if "FAIL" in got.values() else "INCONCLUSIVE")
-fin = rmark("overall", stage="overall", verdict=outcome, missing=[k for k, v in got.items() if v != "PASS"][:8])
-if outcome == "PASS" and not fin:
-    outcome = "INCONCLUSIVE"
-mark("verdict", step="overall", status=outcome, steps=got)
-print(json.dumps(got, indent=1), f"\nVERDICT overall: {outcome}" + (" | FIREBASE KAGGLE INTEGRATION ACCEPTED" if outcome == "PASS" else ""), flush=True)
-'''
-    shutdown = r'''# 03-8. Shutdown with the build-5-safe orchestration from the reviewed connector (never patches the installed wheel).
-rep = serverctl.safe_stop(server)
-mark("server_safe_stop", report=rep, **gpu_query())
-ok = rep.get("action") == "package_stop" and rep.get("report", {}).get("group_gone")
-rmark("shutdown_done", stage="shutdown", phase="after", verdict="PASS" if ok else "FAIL")
-verdict("server_shutdown", "PASS" if ok else "FAIL", f"{rep.get('action')}")
-'''
     return [
-        md("# 03. Enigma × Stokastisk build 5 — Firebase integration (2×T4)\nAccelerator = **GPU T4 x2**, Internet on. Kaggle Secret: "
-           "`ENIGMA_RUNTIME_TOKEN` (a REAL runtime key from Enigma → Runtimes). Outbound HTTPS only: the vLLM server stays on 127.0.0.1, nothing is "
-           "tunnelled or exposed.\n\n**Order:** gate → wheel → server → real local inference → connector stages (nvml, vllm, register, heartbeat, "
-           "idle jobs, telemetry) → **full**: when its banner appears, open https://engima-60fb0.web.app → Playground, pick this runtime and send a "
-           "prompt; the job is claimed atomically, streamed and completed while GPU / vLLM telemetry appears on the dashboard → safe shutdown → "
-           "overall verdict. Firebase does not change Kaggle's session lifetime; a platform termination is still possible."),
+        md(NB03.INTRO),
         code(prelude(N3, "gpu", "firebase", False)),
         code(CELLS["gpu_helpers"]),
         code(TRANSPORT),
-        md("## 03-1. Firebase gate (before any GPU work)"),
-        code(NB03_GATE),
+        code(NB03.RECORD),
+        md("## 03-1. Production readiness (before any GPU work)"),
+        code(NB03.GATE),
         md("## 03-2. Environment"),
-        code(CELLS["environment"].replace('require("remote_ready")', 'require("runtime_identity", "diag_endpoint")')),
+        code(CELLS["environment"].replace('require("remote_ready")', 'require("runtime_identity", "runtime_scope", "runtime_query", "diag_endpoint")')),
         md("## 03-3. Install the immutable build-5 wheel"),
         code(CELLS["install_wheel"]),
         md("## 03-4. Start the server"),
         code(CELLS["server_start"]),
         md("## 03-5. Real local inference"),
         code(CELLS["local_inference"]),
-        md("## 03-6. Connector stages"),
-        code(NB03_STAGES),
-        code('stage("nvml")'), code('stage("vllm")'), code('stage("register")'), code('stage("heartbeat")'), code('stage("jobs")'), code('stage("telemetry")'),
-        md("## 03-7. FULL stage — submit ONE prompt from the Enigma Playground now"),
-        code('print("=" * 100, "\\nSTAGE full: open https://engima-60fb0.web.app/app/playground, select this runtime and send a short prompt.\\n" + "=" * 100, flush=True)\n'
-             'stage("full")'),
-        md("## 03-8. Safe shutdown"),
-        code(shutdown),
-        md("## 03-9. Overall verdict and evidence export"),
-        code(overall),
+        md("## 03-6. Connector smoke test (QUICK_SMOKE by default; keep the Playground idle)"),
+        code(NB03.STAGES),
+        md("## 03-7. LIVE_PLAYGROUND: start the connector, then use the Enigma Playground"),
+        code(NB03.LIVE),
+        md("## 03-7b. Live status (re-run freely)"),
+        code(NB03.LIVE_STATUS),
+        md("## 03-8. Safe shutdown (connector first, then the vLLM server)"),
+        code(NB03.SHUTDOWN),
+        md("## 03-9. Acceptance and evidence export"),
+        code(NB03.OVERALL),
         code(CELLS["export"]),
     ]
 

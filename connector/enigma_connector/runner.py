@@ -42,12 +42,16 @@ class Connector:
         self.fatal: Exception | None = None
         self.run_id: str | None = None
         self.runtime_id: str | None = None
-        self.stats = {"batches_sent": 0, "batches_spooled": 0, "batches_dropped": 0, "jobs_done": 0, "jobs_failed": 0, "heartbeats_failed": 0}
+        self.stats = {"batches_sent": 0, "batches_spooled": 0, "batches_dropped": 0, "jobs_done": 0, "jobs_failed": 0, "heartbeats_failed": 0, "jobs_succeeded": 0}
         self._threads: list[threading.Thread] = []
         self.executor = JobExecutor(api, llm, cfg, sleep=sleep, is_mock=is_mock)
         self._gpu_buf: list[dict] = []
         self._vllm_buf: list[dict] = []
         self._lock = threading.Lock()
+        self.last_heartbeat_ok: float | None = None             # wall-clock time of the last acknowledged heartbeat (status file)
+        self.registration: dict = {}
+        if hasattr(api, "on_event"):
+            api.on_event = self.diag.emit                         # Firebase backend: registration/job lifecycle events in the same diag log
 
     # ---------------------------------------------------------------- lifecycle
     def _wait(self, seconds: float) -> bool:
@@ -67,7 +71,9 @@ class Connector:
                 self.diag.emit("register_request_begin", attempt=attempt)        # the LAST line before the external call, flushed + fsynced
                 r = self.api.post("/api/v1/runtimes/register", body)
                 self.run_id, self.runtime_id = r["run_id"], r["runtime_id"]
-                self.diag.emit("register_ok", runtime_id=self.runtime_id, run_id=self.run_id, is_mock=self.is_mock, features=sorted(self.features))
+                self.registration = {k: r.get(k) for k in ("workspace_id", "project_id", "runtime_name", "verified")}
+                self.last_heartbeat_ok = time.time()                                 # registration sets lastHeartbeatAt server-side
+                self.diag.emit("register_ok", runtime_id=self.runtime_id, run_id=self.run_id, is_mock=self.is_mock, features=sorted(self.features), **self.registration)
                 return r
             except Transient as e:
                 self.diag.emit("register_transient_failure", attempt=attempt, error=str(e))
@@ -100,6 +106,12 @@ class Connector:
             self._upload_telemetry(final=True)
         except Exception:                                        # noqa: BLE001 - shutting down; the spool keeps what failed
             log.debug("final telemetry flush failed", exc_info=True)
+        end = getattr(self.api, "end_run", None)
+        if end is not None and self.run_id and not isinstance(self.fatal, AuthError):
+            try:                                                 # bounded: one read + one commit with the request timeout
+                end("ended" if self.fatal is None else "aborted")
+            except Exception as e:                               # noqa: BLE001 - the next registration aborts a left-over active run anyway
+                self.diag.emit("run_end_failed", error=type(e).__name__)
 
     def _guard(self, fn):
         def run():
@@ -123,6 +135,7 @@ class Connector:
         while not self.stop_event.is_set():
             try:
                 self.api.post(f"/api/v1/runtimes/{self.runtime_id}/heartbeat")
+                self.last_heartbeat_ok = time.time()
                 self.diag.emit("heartbeat_ok")
                 delays = backoff_delays(1.0, 15.0)
                 if self._wait(self.cfg.heartbeat_interval_s):
@@ -232,6 +245,12 @@ class Connector:
                     return
                 continue
             except ApiError as e:
+                if e.code == "missing_index":                     # configuration, not a race: say so, and poll slowly (quota) until it is built
+                    self.diag.emit("claim_missing_index")
+                    log.error("job polling needs a Firestore composite index that is missing or still building (firebase/firestore.indexes.json)")
+                    if self._wait(60.0):
+                        return
+                    continue
                 log.warning("claim rejected: %s", e.code)          # e.g. 429 rate limit: back off exponentially, never faster than 2 s
                 if self._wait(max(2.0, next(delays))):
                     return
@@ -241,6 +260,7 @@ class Connector:
                 if self._wait(pacer.next_wait(r.get("poll_after_ms", 1000) / 1000.0 if pacer.idle == pacer.fast else 0.0)):
                     return
                 continue
+            self.diag.emit("local_inference_started", job=str(job.get("job_id", ""))[:8], attempt=job.get("attempt"))
             try:
                 outcome = self.executor.run(job)
             except AuthError:
@@ -249,6 +269,9 @@ class Connector:
                 log.error("job %s crashed: %s", job["job_id"][:8], type(e).__name__)
                 outcome = "failed"
             pacer.on_activity()
+            self.diag.emit("local_inference_completed", job=str(job.get("job_id", ""))[:8], outcome=outcome)
+            if outcome == "succeeded":
+                self.stats["jobs_succeeded"] += 1
             self.stats["jobs_done" if outcome in ("succeeded", "cancelled") else "jobs_failed"] += 1
             if self.on_job_done:
                 self.on_job_done(outcome)
