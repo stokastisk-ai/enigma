@@ -14,6 +14,7 @@ import { useChat } from "@/hooks/use-chat";
 import { usePoll } from "@/hooks/use-poll";
 import { api, ApiFailure } from "@/lib/api";
 import type { Conversation, Measured } from "@/lib/types";
+import { shortId } from "@/lib/firebase/runtime-state";
 
 const FRIENDLY: Record<string, string> = {
   runtime_offline: "The runtime is offline, so the prompt was not sent. Start the connector in your GPU notebook and try again.",
@@ -43,8 +44,10 @@ export default function Playground() {
   }, [c.project, c.runtime, convs]);
 
   const rt = c.runtime;
-  const offline = !rt || rt.status === "offline" || rt.status === "never_connected";
-  const reason = !rt ? "Add a runtime first." : rt.status === "never_connected" ? "This runtime has never connected." : "The runtime is offline.";
+  // Prompts are accepted for online and stale runtimes only (a stale prompt is bounded by the 600 s job deadline; see runtime-state.ts).
+  const offline = !rt || (rt.status !== "online" && rt.status !== "stale");
+  const reason = !rt ? "Add a runtime first." : rt.status === "never_connected" ? `Runtime ${rt.name} (${shortId(rt.id)}) has never connected.`
+    : rt.status === "disabled" ? "This runtime is disabled." : `Runtime ${rt.name} (${shortId(rt.id)}) is offline.`;
   const lastMeasured: Measured | undefined = useMemo(() => {
     if (chat.live?.result) return chat.live.result;
     return [...chat.messages].reverse().find((m) => m.role === "assistant" && m.meta.measured)?.meta.measured;
@@ -81,7 +84,7 @@ export default function Playground() {
       <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border bg-card" aria-label="Chat">
         <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-sm">
           <Button variant="outline" size="xs" className="lg:hidden" onClick={newChat} disabled={!c.canWrite}>New chat</Button>
-          {rt ? <><RuntimeStatusBadge status={rt.status} /><span className="truncate text-muted-foreground">{rt.name}{rt.served_model ? ` · ${rt.served_model}` : ""}</span>{rt.is_mock ? <MockBadge /> : null}</> : <span className="text-muted-foreground">No runtime</span>}
+          {rt ? <><RuntimeStatusBadge status={rt.status} /><span className="min-w-0 truncate text-muted-foreground" title={`runtime ${rt.id} · project ${rt.project_id}`}>{rt.name} ({shortId(rt.id)}){rt.served_model ? ` · ${rt.served_model}` : ""}</span>{rt.is_mock ? <MockBadge /> : null}</> : <span className="text-muted-foreground">No runtime</span>}
           {live ? <Badge variant="outline" className="ml-auto" data-testid="transport">{live.transport === "polling" ? "Polling" : "Idle"}</Badge> : null}
         </div>
         {offline ? <Alert className="m-3 border-warn/40" data-testid="offline-banner"><AlertTitle>{reason}</AlertTitle><AlertDescription>You can still read earlier conversations. New prompts need a connected runtime.</AlertDescription></Alert>
@@ -128,6 +131,7 @@ export default function Playground() {
         <Card size="sm" data-testid="diagnostics">
           <CardHeader><CardTitle>Request diagnostics</CardTitle></CardHeader>
           <CardContent className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs tabular">
+            <span className="text-muted-foreground">Runtime ID</span><span className="break-all" title={rt?.id}>{shortId(rt?.id)}</span>
             <span className="text-muted-foreground">Source</span><span>{lastMeasured ? (lastMeasured.is_mock ? "Synthetic (mock)" : "Measured by connector") : "—"}</span>
             <span className="text-muted-foreground">TTFT</span><span data-testid="diag-ttft">{fmt.ms(lastMeasured?.ttft_ms)}</span>
             <span className="text-muted-foreground">End-to-end</span><span data-testid="diag-e2e">{fmt.ms(lastMeasured?.e2e_ms)}</span>

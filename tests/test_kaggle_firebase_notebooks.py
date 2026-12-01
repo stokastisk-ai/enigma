@@ -48,17 +48,32 @@ def test_02_is_standalone_and_pins_exact_wheel():
     assert "mock" not in text.lower().replace("is_mock", "").replace("mock runtime", "")
 
 
-def test_03_gates_order_and_real_job():
+def test_03_gates_order_live_connector_and_honest_verdicts():
     _, code = cells(N3)
     text = "\n".join(code)
-    order = [text.index(s) for s in ('verdict("runtime_identity", "PASS"', "WHEEL_SHA256 =", "server.start_and_wait", 'stage("nvml")', 'stage("register")',
-                                     'stage("full")', "serverctl.safe_stop", 'REQUIRED = [')]
-    assert order == sorted(order), "gate -> wheel -> server -> stages -> full -> shutdown -> overall"
-    assert "at least one real Playground job must complete" in text and "MOCK runtime" in text
+    order = [text.index(s) for s in ('verdict("runtime_identity", "PASS"', 'verdict("runtime_scope"', '"runtime_query"', "WHEEL_SHA256 =", "server.start_and_wait",
+                                     'CONNECTOR_TEST_MODE = "QUICK_SMOKE"', "live.start(session_s=", "live.playground_verdict()", "live.stop(", "serverctl.safe_stop",
+                                     "END_TO_END_PASS")]
+    assert order == sorted(order), "readiness -> wheel -> server -> smoke -> live -> verdict -> connector stop -> server stop -> acceptance"
+    assert "MOCK runtime" in text and "PRODUCTION_INDEX_NOT_READY" in text and "PLAYGROUND_NOT_TESTED" in text and "CONNECTOR_HEALTHY" in text
+    # the scope/index readiness gate runs before the wheel is even downloaded
+    assert text.index("PRODUCTION_INDEX_NOT_READY") < text.index("WHEEL_SHA256 =")
+    # thresholds are maintained connector code: no notebook monkey-patching of stage_runner.evaluate
+    assert "stage_runner.evaluate =" not in text and "def firebase_evaluate" not in text
+    # no finite 420 s 'full' window as the only Playground mechanism
+    assert 'stage("full")' not in text and "SESSION_MINUTES = 60" in text and "STOP_AFTER_FIRST_JOB = False" in text
     assert re.search(r'CONNECTOR_REV = "[0-9a-f]{40}"', text)
     assert '"--upload-interval", "30.0"' in text, "Firebase quota-safe telemetry cadence"
     durations = json.loads(re.search(r"DURATION = (\{[^}]+\})", text).group(1).replace("'", '"'))
-    assert max(durations.values()) <= 900 and sum(durations.values()) <= 1200, "bounded stages (no long idle-survival windows)"
+    assert max(durations.values()) <= 900, "bounded stages"
+    assert "Qwen/Qwen2.5-0.5B-Instruct" in text and "tensor_parallel_size=1, pipeline_parallel_size=1" in text
+
+
+def test_03_shutdown_is_idempotent_and_connector_first():
+    _, code = cells(N3)
+    shut = next(c for c in code if c.startswith("# 03-8."))
+    assert shut.index("live.stop(") < shut.index("serverctl.safe_stop")
+    assert 'RESULTS.get("server_shutdown", {}).get("status") == "PASS"' in shut
 
 
 def test_01_proves_denials_and_durability():

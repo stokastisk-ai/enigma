@@ -14,18 +14,19 @@ import { auth, db, firebaseConfig, secondaryApp } from "./client";
 import { live } from "./live";
 import { bucketGpu, downsample, GPU_FIELDS, runSummary, vllmPoints } from "./series";
 import { nextJobCount, onboardingDecision, selfProfile, slugFor, type Profile } from "../auth/onboarding";
+import { classifyFirestoreError } from "../errors";
+import { runtimeStatus, toDate } from "./runtime-state";
 
 export class RouteError extends Error {
   constructor(public status: number, public code: string, message: string, public extra: Record<string, unknown> = {}) { super(message); }
 }
 
 const RANGES: Record<string, number> = { "5m": 300, "15m": 900, "1h": 3600, "6h": 21600, "24h": 86400, "7d": 604800 };
-const ONLINE_S = 150, STALE_S = 600;                 // connector heartbeats every 60 s on Firebase (quota budget)
 const MAX_TELEMETRY_DOCS = 500;
 const JOB_DEADLINE_S = 600;
 
-const iso = (v: unknown): string | null => (v instanceof Timestamp ? v.toDate().toISOString() : v instanceof Date ? v.toISOString() : typeof v === "string" ? v : null);
-const date = (v: unknown): Date | null => (v instanceof Timestamp ? v.toDate() : v instanceof Date ? v : null);
+const iso = (v: unknown): string | null => toDate(v)?.toISOString() ?? null;
+const date = toDate;
 const uid = () => { const u = auth().currentUser; if (!u) throw new RouteError(401, "unauthorized", "authentication required"); return u.uid; };
 
 // ------------------------------------------------------------------ id -> workspace resolution (paths are workspace-scoped)
@@ -63,40 +64,40 @@ async function myWorkspaces(): Promise<{ id: string; name: string; slug: string;
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function runtimeStatus(d: DocumentData, now = Date.now()) {
-  const hb = date(d.lastHeartbeatAt);
-  if (!hb) return { status: "never_connected", heartbeat_age_s: null };
-  const age = Math.max((now - hb.getTime()) / 1000, 0);
-  return { status: age <= ONLINE_S ? "online" : age <= STALE_S ? "stale" : "offline", heartbeat_age_s: Math.round(age * 10) / 10 };
-}
-function rtView(id: string, d: DocumentData) {
-  return { id, name: d.name, project_id: d.projectId, is_mock: d.isMock, served_model: d.servedModel ?? null, tp: d.tp ?? null, pp: d.pp ?? null,
+function rtView(id: string, d: DocumentData, ws: string | null = null) {
+  return { id, name: d.name, project_id: d.projectId, workspace_id: ws, is_mock: d.isMock === true, registered_at: iso(d.registeredAt), active_run_id: d.activeRunId ?? null, served_model: d.servedModel ?? null, tp: d.tp ?? null, pp: d.pp ?? null,
     max_model_len: d.maxModelLen ?? null, capabilities: d.capabilities ?? {}, binary_identity_reported: d.binaryIdentity ?? {},
     last_heartbeat_at: iso(d.lastHeartbeatAt), disabled: d.disabled === true, ...runtimeStatus(d) };
 }
 async function runtimesOf(ws: string, project: string) {
   const rows = await liveDocs(`rts:${ws}:${project}`, query(collection(db(), `workspaces/${ws}/runtimes`), where("projectId", "==", project)));
   rows.forEach((r) => remember("runtimes", r.id, ws));
-  return rows.filter((r) => r.get("disabled") !== true).map((r) => rtView(r.id, r.data()));
+  return rows.filter((r) => r.get("disabled") !== true).map((r) => rtView(r.id, r.data(), ws));
+}
+/** Every runtime of the workspace (all projects). Lets the console say "your runtime is online in project X" instead of "never connected". */
+async function workspaceRuntimes(ws: string) {
+  const rows = await liveDocs(`wsrts:${ws}`, query(collection(db(), `workspaces/${ws}/runtimes`)));
+  rows.forEach((r) => remember("runtimes", r.id, ws));
+  return rows.filter((r) => r.get("disabled") !== true).map((r) => rtView(r.id, r.data(), ws));
 }
 
-function fromFirestoreError(e: unknown): never {
-  if (e instanceof RouteError) throw e;
-  const code = (e as { code?: string })?.code ?? "";
-  if (code === "permission-denied") throw new RouteError(403, "forbidden", "You do not have access to this (or your session has no workspace role).");
-  if (code === "not-found") throw new RouteError(404, "not_found", "not found");
-  if (code === "resource-exhausted") throw new RouteError(429, "quota_exhausted", "Enigma's free Firebase daily quota is used up. It resets at midnight Pacific time.");
-  if (code === "unavailable" || code === "deadline-exceeded") throw new RouteError(503, "unavailable", "Firebase is temporarily unreachable. Retrying…");
-  if (code === "unauthenticated") throw new RouteError(401, "unauthorized", "authentication required");
-  throw new RouteError(500, code || "error", (e as Error)?.message ?? "request failed");
+/** Any Firestore/SDK error -> a categorised RouteError with a short message and bounded, sanitised technical details (never a raw URL dump). */
+function toRouteError(e: unknown): RouteError {
+  if (e instanceof RouteError) return e;
+  const c = classifyFirestoreError((e as { code?: string })?.code ?? "", (e as Error)?.message ?? "");
+  return new RouteError(c.status, c.code, c.message, c.extra);
 }
+function fromFirestoreError(e: unknown): never { throw toRouteError(e); }
+const errorView = (e: unknown) => { const r = toRouteError(e); return { status: r.status, code: r.code, message: r.message, extra: r.extra }; };
 
 // ------------------------------------------------------------------ telemetry rows (flattened from bounded batch docs)
 type Row = Record<string, unknown> & { captured_at: Date };
 async function telemetryRows(ws: string, project: string, range: string) {
   const secs = RANGES[range];
   if (!secs) throw new RouteError(422, "invalid_range", `range must be one of ${Object.keys(RANGES).join(", ")}`);
-  // fixed lower bound per listener: the listener then only pays for NEW batch docs while the page stays open
+  // fixed lower bound per listener: the listener then only pays for NEW batch docs while the page stays open.
+  // limitToLast() is executed by the SDK as orderBy(lastAt DESC, __name__ DESC) + limit, so this query needs the composite index
+  // telemetry(projectId ASC, lastAt DESC) - NOT only the ascending one (firebase/firestore.indexes.json; scripts/audit_firestore_indexes.py).
   const docs = await live<QueryDocumentSnapshot<DocumentData>[]>(`tele:${ws}:${project}:${range}`, (emit, fail) => onSnapshot(
     query(collection(db(), `workspaces/${ws}/telemetry`), where("projectId", "==", project), where("lastAt", ">=", Timestamp.fromMillis(Date.now() - secs * 1000)),
       orderBy("lastAt"), limitToLast(MAX_TELEMETRY_DOCS)), (s) => emit(s.docs), fail));
@@ -156,6 +157,7 @@ export async function route(method: "GET" | "POST", path: string, body: Record<s
   const s = p.split("/");
   try {
     if (method === "GET" && p === "me") return { is_admin: false, uid: uid() };
+    if (s[0] === "workspaces" && s[2] === "runtimes" && method === "GET") return { items: await workspaceRuntimes(s[1]) };
     if (p === "workspaces") {
       if (method === "GET") return { items: await myWorkspaces() };
       return await createWorkspace(String(body?.name ?? ""));
@@ -188,7 +190,7 @@ export async function route(method: "GET" | "POST", path: string, body: Record<s
         await b.commit();
         remember("runtimes", id, ws);
         const credential = await issueIdentity(ws, project, id, isMock, Number(body?.expires_days ?? 30));
-        return { runtime: rtView(id, { projectId: project, name: body?.name, isMock }), credential };
+        return { runtime: rtView(id, { projectId: project, name: body?.name, isMock }, ws), credential };
       }
       if (s[2] === "conversations" && method === "GET") {
         const rows = await liveDocs(`convs:${ws}:${project}`, query(collection(db(), `workspaces/${ws}/conversations`), where("projectId", "==", project), orderBy("updatedAt", "desc"), limit(50)));
@@ -221,12 +223,14 @@ export async function route(method: "GET" | "POST", path: string, body: Record<s
       }
       if (s[2] === "overview") {
         const runtimes = await runtimesOf(ws, project);
-        const { docs } = await telemetryRows(ws, project, "5m");
+        // A telemetry failure (e.g. a missing index) must not hide the runtimes: return them with a categorised telemetry error.
+        let docs: QueryDocumentSnapshot<DocumentData>[] = []; let telemetry_error: ReturnType<typeof errorView> | null = null;
+        try { ({ docs } = await telemetryRows(ws, project, "5m")); } catch (e) { telemetry_error = errorView(e); }
         const since = new Date(Date.now() - 300e3);
         const g = flatten(docs, "gpu", since), v = flatten(docs, "vllm", since);
         const latest = new Map<string, Row>(); for (const r of g) latest.set(`${r.runtime_id}|${r.gpu_index}`, r);
         const now = Date.now();
-        return { runtimes, provenance: provenance([...g, ...v]),
+        return { runtimes, telemetry_error, provenance: provenance([...g, ...v]),
           gpus: [...latest.entries()].sort().map(([, r]) => ({ runtime_id: r.runtime_id, gpu_index: r.gpu_index, ...Object.fromEntries(GPU_FIELDS.map((f) => [f, r[f] ?? null])),
             captured_at: r.captured_at.toISOString(), is_mock: r.is_mock, age_s: Math.round((now - r.captured_at.getTime()) / 100) / 10 })),
           vllm_points: downsample(vllmPoints(v), 60) };
@@ -333,9 +337,9 @@ async function submitJob(ws: string, conv: string, body: Record<string, unknown>
   }
   const rt = await getDoc(doc(db(), `workspaces/${ws}/runtimes/${runtimeId}`));
   const convDoc = await getDoc(doc(db(), `workspaces/${ws}/conversations/${conv}`));
-  if (!rt.exists() || !convDoc.exists() || rt.get("projectId") !== convDoc.get("projectId") || rt.get("disabled")) throw new RouteError(404, "runtime_not_found", "runtime not found");
+  if (!rt.exists() || !convDoc.exists() || rt.get("projectId") !== convDoc.get("projectId") || rt.get("disabled")) throw new RouteError(404, "runtime_not_found", "runtime not found", { category: "runtime_not_found" });
   const st = runtimeStatus(rt.data()).status;
-  if (st !== "online" && st !== "stale") throw new RouteError(409, "runtime_offline", `runtime is ${st.replace("_", " ")}`, { runtime_status: st });
+  if (st !== "online" && st !== "stale") throw new RouteError(409, "runtime_offline", `runtime is ${st.replace("_", " ")}`, { runtime_status: st, category: "runtime_offline" });
   const maxLen = Number(rt.get("maxModelLen") ?? 2048);
   if (maxTokens >= maxLen / 2) throw new RouteError(422, "max_tokens_too_large", `max_tokens must be below half the context window (${maxLen})`);
   const budget = Math.max(0, (maxLen - maxTokens) * 3 - 200);

@@ -7,6 +7,8 @@
     { "collectionGroup": "telemetry", "queryScope": "COLLECTION",
       "fields": [ { "fieldPath": "projectId", "order": "ASCENDING" }, { "fieldPath": "lastAt", "order": "ASCENDING" } ] },
     { "collectionGroup": "telemetry", "queryScope": "COLLECTION",
+      "fields": [ { "fieldPath": "projectId", "order": "ASCENDING" }, { "fieldPath": "lastAt", "order": "DESCENDING" } ] },
+    { "collectionGroup": "telemetry", "queryScope": "COLLECTION",
       "fields": [ { "fieldPath": "runId", "order": "ASCENDING" }, { "fieldPath": "firstAt", "order": "ASCENDING" } ] },
     { "collectionGroup": "conversations", "queryScope": "COLLECTION",
       "fields": [ { "fieldPath": "projectId", "order": "ASCENDING" }, { "fieldPath": "updatedAt", "order": "DESCENDING" } ] },

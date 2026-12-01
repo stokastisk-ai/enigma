@@ -39,6 +39,15 @@ class QuotaExhausted(Transient):
     """Firestore RESOURCE_EXHAUSTED (Spark daily quota or rate). Retried with long back-off; never 'fixed' by enabling billing."""
 
 
+MISSING_INDEX = "missing_index"
+
+
+def _is_missing_index(status: str, msg: str) -> bool:
+    """FAILED_PRECONDITION is ALSO what a stale ``currentDocument.updateTime`` returns (an optimistic-concurrency conflict). A query that needs a
+    composite index that is absent or still building is a configuration error, never a retryable race: it is classified separately."""
+    return status == "FAILED_PRECONDITION" and ("requires an index" in msg or "index is currently building" in msg)
+
+
 # ---------------------------------------------------------------------------------------------------------------- credential
 def parse_runtime_token(token: str) -> dict:
     """``efb1.<base64url(json)>`` issued once by the Enigma console (Runtimes -> Create). Keys: k apiKey, p projectId, e email,
@@ -167,6 +176,8 @@ class FirebaseSession:
                 raise QuotaExhausted(f"{e.code} RESOURCE_EXHAUSTED") from None
             if e.code >= 500 or status in ("UNAVAILABLE", "DEADLINE_EXCEEDED", "ABORTED"):
                 raise Transient(f"{e.code} {status or 'server_error'}") from None
+            if _is_missing_index(status, msg):                       # the console URL is dropped: it is long and adds nothing to a log line
+                raise ApiError(e.code, MISSING_INDEX, "Firestore query requires a composite index that is missing or still building") from None
             raise ApiError(e.code, status or msg.split(" ")[0] or "http_error", msg[:200]) from None
         except (urllib.error.URLError, OSError, TimeoutError, ValueError) as e:
             raise Transient(type(e).__name__) from None
@@ -261,7 +272,8 @@ def _denied(e: Exception) -> bool:
 
 
 def _precondition(e: Exception) -> bool:
-    return isinstance(e, ApiError) and (e.status in (409, 412) or e.code in ("FAILED_PRECONDITION", "ALREADY_EXISTS", "ABORTED"))
+    """A lost optimistic-concurrency race or an already-existing document. Never a missing index."""
+    return isinstance(e, ApiError) and e.code != MISSING_INDEX and (e.status in (409, 412) or e.code in ("FAILED_PRECONDITION", "ALREADY_EXISTS", "ABORTED"))
 
 
 # ---------------------------------------------------------------------------------------------------------------- endpoint adapter
@@ -277,6 +289,15 @@ class FirebaseApi:
         self._jobs: dict[str, dict] = {}                 # job_id -> {owner, attempt, text_parts} for leases held by this process
         self._last_sweep = 0.0
         self._ident: dict | None = None
+        self.on_event: Callable[..., None] | None = None  # set by the Connector: sanitised lifecycle events into its diagnostic log
+        self.run_id: str | None = None
+
+    def _emit(self, event: str, **fields: Any) -> None:
+        if self.on_event is not None:
+            try:
+                self.on_event(event, **fields)
+            except Exception:                            # noqa: BLE001 - evidence must never break the runtime
+                pass
 
     # ---- routing (same paths as the FastAPI runtime plane)
     def post(self, path: str, body: Any = None) -> dict:
@@ -338,7 +359,23 @@ class FirebaseApi:
         ident = self.identity()
         rt = self.s.get(f"{self.base}/runtimes/{self.rt}") or {}
         return {"runtime_id": self.rt, "project_id": ident.get("projectId"), "is_mock": bool(ident.get("isMock")), "status": "registered" if rt.get("registeredAt") else "never_connected",
-                "backend": "firebase", "firebase_project": self.cred["p"]}
+                "backend": "firebase", "firebase_project": self.cred["p"], "database": "(default)", "workspace_id": self.ws, "token_project_id": self.project,
+                "runtime_name": rt.get("name"), "runtime_project_id": rt.get("projectId"), "disabled": bool(rt.get("disabled")),
+                "registered_at": rt.get("registeredAt"), "last_heartbeat_at": rt.get("lastHeartbeatAt"), "active_run_id": rt.get("activeRunId")}
+
+    def scope_problems(self, who: dict | None = None) -> list[str]:
+        """Every way the token's (workspace, project, runtime) disagrees with Firestore. Empty = consistent. Read-only, runtime identity only."""
+        w = who or self.whoami()
+        bad = []
+        if w.get("project_id") != self.project:
+            bad.append(f"identity project {str(w.get('project_id'))[:8]} != token project {self.project[:8]}")
+        if w.get("runtime_project_id") != self.project:
+            bad.append(f"runtime document project {str(w.get('runtime_project_id'))[:8]} != token project {self.project[:8]}")
+        if w.get("disabled"):
+            bad.append("runtime is disabled")
+        if w.get("runtime_name") is None:
+            bad.append("runtime document not readable")
+        return bad
 
     def register(self, b: dict) -> dict:
         ident = self.identity()
@@ -358,9 +395,51 @@ class FirebaseApi:
             "servedModel": b.get("served_model") or "unknown", "tp": b.get("tp"), "pp": b.get("pp"), "maxModelLen": b.get("max_model_len"),
             "capabilities": caps, "binaryIdentity": {k: str(v) for k, v in (b.get("sdk") or {}).items() if v is not None},
             "lastHeartbeatAt": SERVER_TIME, "registeredAt": SERVER_TIME, "activeRunId": run_id}))
+        self._emit("registration_started", run_id=run_id, aborted_runs=len(writes) - 2)
         self.s.commit(writes)
+        self._emit("registration_committed", run_id=run_id)
+        verified = self.verify_registration(run_id)
+        self.run_id = run_id
+        self._emit("registration_verified", run_id=run_id, project_id=self.project, runtime_name=verified["runtime_name"])
         self._audit("runtime.register", "runtime", self.rt, {"is_mock": bool(ident.get("isMock")), "connector_version": str(b.get("connector_version", ""))[:40]})
-        return {"runtime_id": self.rt, "run_id": run_id}
+        return {"runtime_id": self.rt, "run_id": run_id, "workspace_id": self.ws, "project_id": self.project, "runtime_name": verified["runtime_name"], "verified": True}
+
+    def verify_registration(self, run_id: str) -> dict:
+        """Read-after-write with the runtime's own identity: a 200 from :commit is not accepted as proof. The runtime document must name THIS run, in
+        THIS project, with server-set registeredAt/lastHeartbeatAt, and the run document must exist, be active and belong to this runtime and project."""
+        rt = self.s.get(f"{self.base}/runtimes/{self.rt}")
+        run = self.s.get(f"{self.base}/runs/{run_id}")
+        bad = []
+        if rt is None:
+            bad.append("runtime document missing")
+        else:
+            if rt.get("activeRunId") != run_id:
+                bad.append("runtime.activeRunId is not this run")
+            if rt.get("projectId") != self.project:
+                bad.append("runtime.projectId differs from the key's project")
+            if not isinstance(rt.get("registeredAt"), datetime) or not isinstance(rt.get("lastHeartbeatAt"), datetime):
+                bad.append("registeredAt/lastHeartbeatAt not server timestamps")
+            if rt.get("disabled"):
+                bad.append("runtime is disabled")
+        if run is None:
+            bad.append("run document missing")
+        elif run.get("runtimeId") != self.rt or run.get("projectId") != self.project or run.get("status") != "active":
+            bad.append("run document does not match this runtime/project or is not active")
+        if bad:
+            raise ApiError(409, "registration_unverified", "; ".join(bad))
+        return {"runtime_name": rt.get("name"), "registered_at": rt.get("registeredAt")}
+
+    def end_run(self, status: str = "ended") -> bool:
+        """Close this session's run on a clean stop (rules: active -> ended|aborted, runtime-owned). Historical runs then read 'ended', not 'active'."""
+        if not self.run_id or status not in ("ended", "aborted"):
+            return False
+        path = f"{self.base}/runs/{self.run_id}"
+        run = self.s.get(path)
+        if not run or run.get("status") != "active":
+            return False
+        self.s.commit([self.s.write(path, {"status": status, "endedAt": SERVER_TIME}, update_time=run["_updateTime"])])
+        self._emit("run_ended", run_id=self.run_id, status=status)
+        return True
 
     def heartbeat(self) -> dict:
         t = self.s.commit([self.s.write(f"{self.base}/runtimes/{self.rt}", {"lastHeartbeatAt": SERVER_TIME})])
@@ -462,6 +541,7 @@ class FirebaseApi:
                 raise
             req = j["request"]
             self._jobs[job_id] = {"owner": self.cfg.instance_id, "attempt": attempt, "parts": [], "text_chars": 0}
+            self._emit("job_claimed", job=job_id[:8], attempt=attempt, project_id=str(j.get("projectId", ""))[:8])
             return {"job": {"job_id": job_id, "conversation_id": j["conversationId"], "attempt": attempt, "lease_expires_at": lease_until.isoformat(),
                             "next_event_seq": int(j["lastEventSeq"]) + 1,
                             "request": {"messages": req["messages"], "max_tokens": req["maxTokens"], "temperature": req["temperature"], "model": req.get("model")}},
@@ -552,6 +632,7 @@ class FirebaseApi:
             self.s.write(self._job_path(job_id), {"status": "succeeded", "result": res, "assistantMessageId": msg, "finishedAt": SERVER_TIME, "leaseExpiresAt": None},
                          update_time=j["_updateTime"])])
         self._jobs.pop(job_id, None)
+        self._emit("job_completed", job=job_id[:8], final_seq=final_seq)
         return {"status": "succeeded", "idempotent": False, "assistant_message_id": msg}
 
     def fail(self, job_id: str, code: str, message: str, retryable: bool) -> dict:

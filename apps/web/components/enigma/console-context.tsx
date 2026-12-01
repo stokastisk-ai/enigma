@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { api, ApiFailure } from "@/lib/api";
 import { usePoll } from "@/hooks/use-poll";
 import { RUNTIME_POLL_LIVE_MS, runtimeListPollMs } from "@/lib/session";
+import { isLiveStatus, pickRuntime } from "@/lib/firebase/runtime-state";
 import type { Project, Runtime, Workspace } from "@/lib/types";
 
 export const RANGES = ["5m", "15m", "1h", "6h", "24h", "7d"] as const;
@@ -12,6 +13,8 @@ type Ctx = {
   workspaces: Workspace[] | null; workspace: Workspace | null; setWorkspaceId: (id: string) => void;
   projects: Project[]; project: Project | null; setProjectId: (id: string) => void;
   runtimes: Runtime[]; runtime: Runtime | null; setRuntimeId: (id: string | null) => void;
+  /** Live (online/stale) runtimes of this workspace that belong to OTHER projects: shown so a runtime is never "lost" behind a project switch. */
+  liveElsewhere: Runtime[];
   runtimesError: ApiFailure | null; runtimesUpdatedAt: number | null; reloadRuntimes: () => void; reloadProjects: () => void;
   range: Range; setRange: (r: Range) => void; utc: boolean; setUtc: (u: boolean) => void; loading: boolean; error: ApiFailure | null;
   canAdmin: boolean; canWrite: boolean;
@@ -54,14 +57,25 @@ export function ConsoleProvider({ children, publicApiUrl }: { children: React.Re
   const projects = useMemo(() => projPoll.data?.items ?? [], [projPoll.data]);
   const project = useMemo(() => projects.find((p) => p.id === projId) ?? projects[0] ?? null, [projects, projId]);
 
-  const rtPoll = usePoll<{ items: Runtime[] }>(project ? (s) => api(`projects/${project.id}/runtimes`, { signal: s }) : null, RUNTIME_POLL_LIVE_MS, [project?.id], (d) => runtimeListPollMs((d?.items ?? []).map((r) => r.status)));
-  const runtimes = useMemo(() => rtPoll.data?.items ?? [], [rtPoll.data]);
-  const runtime = useMemo(() => runtimes.find((r) => r.id === rtId) ?? runtimes.find((r) => r.status === "online") ?? runtimes[0] ?? null, [runtimes, rtId]);
+  // the result is tagged with the project it was fetched for, so nothing below can act on a previous project's list during a switch
+  const rtPoll = usePoll<{ items: Runtime[]; forProject: string }>(project ? (s) => api<{ items: Runtime[] }>(`projects/${project.id}/runtimes`, { signal: s }).then((d) => ({ ...d, forProject: project.id })) : null, RUNTIME_POLL_LIVE_MS, [project?.id], (d) => runtimeListPollMs((d?.items ?? []).map((r) => r.status)));
+  const runtimes = useMemo(() => (rtPoll.data && rtPoll.data.forProject === project?.id ? rtPoll.data.items : []), [rtPoll.data, project?.id]);
+  const runtime = useMemo(() => pickRuntime(runtimes, rtId), [runtimes, rtId]);
+  // A persisted runtime id that is not in this project (another project, deleted, disabled) is forgotten, so it can never be resurrected later.
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    if (rtId && rtPoll.data && rtPoll.data.forProject === project?.id && !runtimes.some((r) => r.id === rtId)) { setRtId(null); store.set("enigma.runtime", null); }
+  }, [rtId, rtPoll.data, runtimes, project?.id]);
+  /* eslint-enable react-hooks/set-state-in-effect */
+
+  const wsRtPoll = usePoll<{ items: Runtime[] }>(workspace ? (s) => api(`workspaces/${workspace.id}/runtimes`, { signal: s }) : null, RUNTIME_POLL_LIVE_MS, [workspace?.id],
+    (d) => runtimeListPollMs((d?.items ?? []).map((r) => r.status)));
+  const liveElsewhere = useMemo(() => (wsRtPoll.data?.items ?? []).filter((r) => r.project_id !== project?.id && isLiveStatus(r.status)), [wsRtPoll.data, project?.id]);
 
   const value: Ctx = {
     workspaces, workspace, setWorkspaceId: (id) => { setWsId(id); setProjId(null); setRtId(null); store.set("enigma.ws", id); store.set("enigma.project", null); store.set("enigma.runtime", null); },
     projects, project, setProjectId: (id) => { setProjId(id); setRtId(null); store.set("enigma.project", id); store.set("enigma.runtime", null); },
-    runtimes, runtime, setRuntimeId: (id) => { setRtId(id); store.set("enigma.runtime", id); },
+    runtimes, runtime, liveElsewhere, setRuntimeId: (id) => { setRtId(id); store.set("enigma.runtime", id); },
     runtimesError: rtPoll.error, runtimesUpdatedAt: rtPoll.updatedAt, reloadRuntimes: rtPoll.refresh, reloadProjects: projPoll.refresh,
     range, setRange: (r) => { setRangeState(r); store.set("enigma.range", r); },
     utc, setUtc: (u) => { setUtcState(u); store.set("enigma.utc", u ? "1" : "0"); },

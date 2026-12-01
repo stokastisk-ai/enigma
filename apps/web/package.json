@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test:unit": "node --test lib/session.test.ts lib/software.test.ts lib/firebase/series.test.ts lib/auth/providers.test.ts lib/auth/onboarding.test.ts",
+    "test:unit": "node --test lib/firebase/runtime-state.test.ts lib/session.test.ts lib/software.test.ts lib/firebase/series.test.ts lib/auth/providers.test.ts lib/auth/onboarding.test.ts",
     "gen:api": "openapi-typescript ../../packages/contracts/openapi.json -o ../../packages/contracts/src/api.d.ts",
     "build:e2e": "node e2e/build.mjs",
     "test:e2e": "playwright test"
