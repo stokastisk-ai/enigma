@@ -1,3 +1,16 @@
+# Test report — Playground acceptance window (2026-12-02)
+
+Local: Ubuntu 24.04, `/usr/local/bin/python3.13` (3.13.15), Node 24.22.2, OpenJDK 21; no virtual environment or container.
+
+| Suite | Result |
+|---|---|
+| Python (`pytest --ignore=tests/firebase_emulator`) | **447 passed, 4 skipped** (1 physical-GPU test, 3 documented zero-valued settings) |
+| Connector + notebook cells ↔ Auth/Firestore emulators | **24/24** (3 new: generated cells 03-7b/03-8 against a real supervised connector with 2, 1 and 0 prompts) |
+| Security Rules (emulator) | **37/37** |
+| Web | typecheck ✔ · lint ✔ · unit **20/20** · browser (emulators) **18/18** · static export ✔ |
+| Real Kaggle 2×T4, attempt `20261202T111343Z-d474942d`, connector `4e2d3a06` (run by the owner) | startup, registration, heartbeat, telemetry, shutdown **PASS**; **real Playground job completion NOT TESTED** (no job was created); overall `CONNECTOR_HEALTHY_PLAYGROUND_NOT_TESTED` |
+| Notebook 03 with the new session modes on Kaggle | **NOT_RUN** |
+
 # Test report — public sign-up on Firebase Spark (2026-11-29)
 
 Classification: VERIFIED = observed in this run; NOT_RUN = not executed (no claim made).

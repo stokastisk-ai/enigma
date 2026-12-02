@@ -509,3 +509,50 @@ def test_process_death_is_failure_and_a_restart_aborts_only_the_dead_run(mock_wo
     finally:
         lc.stop()
     assert a.get(f"workspaces/{WS}/runs/{new_run}")["status"] == "ended" and a.get(f"workspaces/{WS}/runs/{dead_run}")["status"] == "aborted"
+
+
+@pytest.mark.parametrize("prompts,expected", [(2, "PLAYGROUND_PASS"), (1, "PLAYGROUND_PARTIAL"), (0, "PLAYGROUND_NOT_TESTED")])
+def test_notebook_03_acceptance_window_and_shutdown_cells_with_the_real_live_connector(mock_world, tmp_path, monkeypatch, prompts, expected):
+    """The generated 03-7b / 03-8 cell sources run against a real supervised connector: prompts arrive while 03-7b is waiting ("Run All")."""
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("nb03_cells", Path(__file__).resolve().parents[2] / "scripts" / "kaggle_cells" / "nb03_firebase.py")
+    cells = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cells)
+    results: dict[str, dict] = {}
+    lc = _live(mock_world, tmp_path, monkeypatch)
+
+    class Serverctl:
+        def safe_stop(self, server):
+            assert not lc.running, "the connector is stopped before the model server"
+            return {"action": "package_stop", "report": {"group_gone": True}}
+
+    def put(step, status, reason, **_):
+        results[step] = {"status": status, "reason": reason}
+
+    ns = {"RESULTS": results, "record": put, "verdict": put, "require": lambda *a: None, "mark": lambda *a, **k: None, "rmark": lambda *a, **k: True,
+          "redact": lambda s: s, "gpu_query": dict, "json": json, "time": time, "pathlib": __import__("pathlib"), "ATTEMPT_DIR": str(tmp_path),
+          "server": type("S", (), {"health": lambda self: True})(), "serverctl": Serverctl(), "DiagnosticStop": RuntimeError, "live": lc,
+          "api": type("A", (), {"project": PRJ, "rt": "rtM"})(), "SESSION_MODE": "FINITE_ACCEPTANCE", "NO_PROMPT_TEST": False}
+
+    def human():
+        for i in range(prompts):
+            time.sleep(2.5)
+            _submit(mock_world, f"job-cell-{i}001", runtime="rtM")
+
+    lc.start_verified(120, SCOPE, registration_timeout_s=30, heartbeat_timeout_s=30, upload_timeout_s=30)
+    th = threading.Thread(target=human)
+    try:
+        th.start()
+        window = cells.LIVE_STATUS if prompts == 2 else cells.LIVE_STATUS.replace("WAIT_MINUTES = 20", "WAIT_MINUTES = 0.3")
+        exec(window, ns)
+        th.join()
+        assert results["playground"]["status"] == expected, lc.job_evidence()
+        assert lc.running, "the acceptance window never stops the connector itself"
+        exec(cells.SHUTDOWN, ns)
+    finally:
+        th.join()
+        lc.stop()
+    assert results["playground"]["status"] == expected and results["connector_shutdown"]["status"] == "PASS" and results["server_shutdown"]["status"] == "PASS"
+    evidence = json.loads((tmp_path / "job-evidence.json").read_text())
+    assert len([j for j in evidence["jobs"] if j["accepted"]]) == prompts

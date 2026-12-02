@@ -310,7 +310,7 @@ def nb_03() -> list[dict]:
         code(NB03.STAGES),
         md("## 03-7. LIVE_PLAYGROUND: start the connector, then use the Enigma Playground"),
         code(NB03.LIVE),
-        md("## 03-7b. Live status (re-run freely)"),
+        md("## 03-7b. Live status and acceptance window (re-run freely)"),
         code(NB03.LIVE_STATUS),
         md("## 03-8. Safe shutdown (connector first, then the vLLM server)"),
         code(NB03.SHUTDOWN),

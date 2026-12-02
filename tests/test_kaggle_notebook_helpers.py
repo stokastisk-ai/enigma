@@ -162,6 +162,22 @@ def test_archive_holds_evidence_only_redacts_secrets_and_has_a_manifest(tmp_path
         assert secret not in blob
 
 
+def test_archive_of_an_interrupted_or_failed_attempt_keeps_what_exists_and_follows_no_symlink(tmp_path):
+    E = _load("evidence")
+    src, outside = tmp_path / "attempt", tmp_path / "outside"
+    (src / "stages" / "smoke").mkdir(parents=True)
+    outside.mkdir()
+    (outside / "private.txt").write_text("NOT-EVIDENCE")
+    (src / "linked-dir").symlink_to(outside, target_is_directory=True)
+    (src / "markers.jsonl").write_text('{"marker":"before_stage_smoke"}\n{"marker":"trunc')      # killed mid-write: no final marker
+    (src / "stages" / "smoke" / "connector.stderr.log").write_text("Traceback: boom\n")
+    n, _ = E.write_redacted_archive(src, tmp_path / "o.zip")
+    with zipfile.ZipFile(tmp_path / "o.zip") as z:
+        assert set(z.namelist()) == {"markers.jsonl", "stages/smoke/connector.stderr.log", "MANIFEST.json"} and n == 2
+        assert z.read("markers.jsonl").endswith(b'"trunc')
+        assert all(not name.startswith("/") and ".." not in name.split("/") for name in z.namelist())
+
+
 def test_large_logs_keep_their_tail(tmp_path):
     E = _load("evidence")
     src = tmp_path / "a"
@@ -273,6 +289,91 @@ def test_cell_03_8_an_unclosed_run_or_dead_connector_fails_shutdown(tmp_path):
         ns = _namespace(tmp_path, live)
         exec(NB3.SHUTDOWN, ns)
         assert ns["RESULTS"]["connector_shutdown"]["status"] == "FAIL"
+
+
+# ---------------------------------------------------------------- the 2026-12-02 early-shutdown defect: acceptance window and shutdown hold
+class _Clock:
+    """Fake ``time`` for the acceptance window: sleeping advances the clock, nothing really waits."""
+    def __init__(self):
+        self.t = 0.0
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+    def strftime(self, *_):
+        return "00:00:00"
+
+
+class _Window(_Live):
+    """Running stub whose Playground verdict follows a script of (from_second, verdict)."""
+    def __init__(self, clock, script, **kw):
+        super().__init__(**kw)
+        self.clock, self.script, self.running = clock, script, True
+
+    def status(self):
+        return {k: 0 for k in ("run_id", "heartbeats_ok", "last_heartbeat_age_s", "telemetry_uploads", "claim_polls", "jobs_claimed",
+                               "jobs_accepted", "jobs_failed", "jobs_in_flight")}
+
+    def connector_state(self):
+        return ("CONNECTOR_HEALTHY", "ok") if self.running else self.state_
+
+    def playground_verdict(self, n=1):
+        return [v for at, v in self.script if self.clock.t >= at][-1], "scripted"
+
+    def stop(self, grace_s=20):
+        self.running = False
+        return super().stop(grace_s)
+
+
+def _window(tmp_path, script, mode="FINITE_ACCEPTANCE", no_prompt=False):
+    clock, order = _Clock(), []
+    ns = _namespace(tmp_path, _Window(clock, script, order=order))
+    ns.update(SESSION_MODE=mode, NO_PROMPT_TEST=no_prompt)
+    ns["serverctl"].calls = order
+    assert NB3.LIVE_STATUS.count("require(\"live_registration\")\n") == 1
+    ns["_fake"] = clock
+    exec(NB3.LIVE_STATUS.replace('require("live_registration")\n', "time = _fake\n"), ns)
+    return ns, clock, order
+
+
+@pytest.mark.parametrize("script,expected,min_s,max_s", [
+    ([(0, "PLAYGROUND_NOT_TESTED"), (100, "PLAYGROUND_PARTIAL"), (200, "PLAYGROUND_PASS")], "PLAYGROUND_PASS", 200, 210),
+    ([(0, "PLAYGROUND_NOT_TESTED")], "PLAYGROUND_NOT_TESTED", 1200, 1210),                      # bounded: never waits forever
+    ([(0, "PLAYGROUND_NOT_TESTED"), (60, "PLAYGROUND_PARTIAL")], "PLAYGROUND_PARTIAL", 1200, 1210),
+    ([(0, "PLAYGROUND_NOT_TESTED"), (60, "PLAYGROUND_FAIL")], "PLAYGROUND_FAIL", 60, 70),
+    ([(0, "PLAYGROUND_IN_PROGRESS")], "PLAYGROUND_IN_PROGRESS", 1380, 1390),                    # in-flight grace, also bounded
+])
+def test_cell_03_7b_finite_acceptance_waits_for_prompts_within_bounds(tmp_path, script, expected, min_s, max_s):
+    ns, clock, _ = _window(tmp_path, script)
+    assert ns["RESULTS"]["playground"]["status"] == expected and min_s <= clock.t <= max_s
+    assert ns["live"].running, "the status cell itself never stops the connector in finite mode"
+
+
+@pytest.mark.parametrize("mode,no_prompt", [("INTERACTIVE_PLAYGROUND", False), ("FINITE_ACCEPTANCE", True)])
+def test_cell_03_7b_does_not_wait_in_interactive_or_no_prompt_mode(tmp_path, mode, no_prompt):
+    ns, clock, _ = _window(tmp_path, [(0, "PLAYGROUND_NOT_TESTED")], mode, no_prompt)
+    assert clock.t == 0 and ns["RESULTS"]["playground"]["status"] == "PLAYGROUND_NOT_TESTED" and ns["live"].running
+
+
+def test_cell_03_8_holds_an_interactive_session_until_told_to_stop(tmp_path):
+    ns, _, order = _window(tmp_path, [(0, "PLAYGROUND_NOT_TESTED")], "INTERACTIVE_PLAYGROUND")
+    with pytest.raises(_Stop, match="SHUTDOWN_HELD"):
+        exec(NB3.SHUTDOWN, ns)
+    assert order == [] and ns["live"].running and "server_shutdown" not in ns["RESULTS"]
+    exec(NB3.SHUTDOWN.replace("STOP_CONNECTOR_NOW = False", "STOP_CONNECTOR_NOW = True"), ns)
+    assert order == ["connector", "server"]
+
+
+@pytest.mark.parametrize("mode,no_prompt,verdict", [
+    ("FINITE_ACCEPTANCE", False, "PLAYGROUND_NOT_TESTED"), ("INTERACTIVE_PLAYGROUND", True, "PLAYGROUND_NOT_TESTED"),
+    ("INTERACTIVE_PLAYGROUND", False, "PLAYGROUND_PASS")])
+def test_cell_03_8_stops_after_the_window_a_no_prompt_test_or_a_pass(tmp_path, mode, no_prompt, verdict):
+    ns, _, order = _window(tmp_path, [(0, verdict)], mode, no_prompt)
+    exec(NB3.SHUTDOWN, ns)
+    assert order == ["connector", "server"]
 
 
 PASSED = ["environment", "wheel_verified", "install", "server_start", "local_inference", "runtime_identity", "runtime_scope", "runtime_query",

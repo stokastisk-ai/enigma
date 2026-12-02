@@ -62,6 +62,7 @@ def test_03_gates_order_live_connector_and_honest_verdicts():
     assert "stage_runner.evaluate =" not in text and "def firebase_evaluate" not in text
     # no finite 420 s 'full' window as the only Playground mechanism
     assert 'stage("full")' not in text and "SESSION_MINUTES = 60" in text and "STOP_AFTER_REQUIRED_JOBS = False" in text and "REQUIRED_DISTINCT_JOBS = 2" in text
+    assert 'SESSION_MODE = "FINITE_ACCEPTANCE"' in text and "NO_PROMPT_TEST = False" in text and "STOP_CONNECTOR_NOW = False" in text and "WAIT_MINUTES = 20" in text
     assert "live.start(session_s=" not in text and "except LiveStartupError" in text                 # unverified background starts are gone
     assert re.search(r'CONNECTOR_REV = "[0-9a-f]{40}"', text)
     assert '"--upload-interval", "30.0"' in text, "Firebase quota-safe telemetry cadence"
