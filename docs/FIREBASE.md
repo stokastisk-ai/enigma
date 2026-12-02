@@ -73,6 +73,18 @@ the runtime, project and workspace ids, forgets a persisted runtime that is not 
 button when a runtime is online in another project of the workspace. The connector verifies its registration by reading the runtime and
 run documents back with its own identity and marks its run `ended` on a clean stop.
 
+**Playground acceptance (live connector).** A job counts only if it was claimed, generated on the local vLLM (generated-token counter rose),
+streamed, completed, and then **read back**: job `succeeded` for this runtime / lease / attempt with the committed SHA-256, and the stored events
+reassembling to that hash. The rules only permit that job state together with the matching assistant message, so no rule change or extra read
+access is needed. A lost `/complete` response is retried (idempotent); only Firestore decides the outcome. A failed startup stops the child;
+the child also exits if the notebook kernel dies. States: `CONNECTOR_STARTING | HEALTHY | STOPPED | FAILED`; verdicts:
+`PLAYGROUND_PASS | PARTIAL | IN_PROGRESS | NOT_TESTED | FAIL`.
+
+**Notebook 03 session modes.** `FINITE_ACCEPTANCE` (default) keeps cell 03-7b waiting up to `WAIT_MINUTES` (20, plus 180 s grace for a job
+still generating) for `REQUIRED_DISTINCT_JOBS` (2), then 03-8 shuts down, so "Run All" cannot stop the connector before prompts are sent.
+`INTERACTIVE_PLAYGROUND` reports once and 03-8 raises `SHUTDOWN_HELD` (connector and vLLM keep running) until `STOP_CONNECTOR_NOW = True`
+or the pass is reached. `NO_PROMPT_TEST = True` is a deliberate run without prompts. `STOP_CONNECTOR_NOW` is always honoured.
+
 ## Quota budget (Spark: 50k reads, 20k writes, 20k deletes per day; 1 GiB)
 Connector defaults on Firebase: heartbeat 60 s (1 write), telemetry batch 30 s (1 write), claim poll 3 s hot / 15 s idle (1 read per empty query),
 stream flush 1 s (2 writes per flush). A 12 h Kaggle session ≈ 720 heartbeats + 1,440 telemetry writes + ~3–14k poll reads. Browsers use shared

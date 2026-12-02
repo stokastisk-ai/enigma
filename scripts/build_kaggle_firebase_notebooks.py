@@ -25,6 +25,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "docs" / "kaggle" / "diagnostics"
 CELLS = json.loads((ROOT / "scripts" / "kaggle_cells" / "stokastisk_build5_cells.json").read_text())
+CONNECTOR_FETCH = (ROOT / "scripts" / "kaggle_cells" / "connector_fetch.py").read_text().rstrip("\n")
+EVIDENCE = (ROOT / "scripts" / "kaggle_cells" / "evidence.py").read_text().rstrip("\n")
 _spec = importlib.util.spec_from_file_location("nb03_firebase", ROOT / "scripts" / "kaggle_cells" / "nb03_firebase.py")
 NB03 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(NB03)                                                      # notebook 03 cells (2026-12-01 live-connector redesign)
@@ -42,6 +44,12 @@ def code(text: str) -> dict:
 
 def prelude(name: str, expect: str, mode: str, no_inputs: bool) -> str:
     s = CELLS["prelude"]
+    # redaction + evidence export come from the maintained module, not from the frozen copy in the JSON
+    a, b = s.index("# Evidence redaction (shared"), s.index("def _read(path):")
+    s = s[:a] + EVIDENCE + "\n\n\n" + s[b:]
+    old_export = 'path = f"/kaggle/working/enigma-diag-attempts/{NOTEBOOK}-{ATTEMPT}.zip"'
+    assert s.count(old_export) == 1, "export path changed in the prelude"
+    s = s.replace(old_export, 'path = f"/kaggle/working/{NOTEBOOK}-{ATTEMPT}-evidence.zip"      # download THIS file; no need to zip any directory')
     s = s.replace('NOTEBOOK = "02_stokastisk_build5_kaggle_t4_validation"', f'NOTEBOOK = "{name}"')
     s = s.replace('EXPECT = "gpu"', f'EXPECT = "{expect}"')
     s = s.replace("REQUIRE_NO_INPUTS = False", f"REQUIRE_NO_INPUTS = {no_inputs}")
@@ -60,7 +68,9 @@ def prelude(name: str, expect: str, mode: str, no_inputs: bool) -> str:
 TRANSPORT = r'''# C1. Enigma Firebase runtime credential + durable diagnostic transport (Firestore, Security Rules enforced). Standard library + the reviewed
 # connector only. The ONE Kaggle Secret is ENIGMA_RUNTIME_TOKEN (efb1.*): it signs in a dedicated, revocable runtime identity that can only touch its
 # own runtime. It is never printed, never stored in a file or os.environ, and never written to evidence (the redactor scrubs efb1.* as well).
-import subprocess as _sp, urllib.parse
+import urllib.parse
+__CONNECTOR_FETCH__
+
 CONNECTOR_REV = "__REV__"                       # reviewed enigma commit; verified after checkout
 FIREBASE_PROJECT = "engima-60fb0"
 
@@ -71,21 +81,13 @@ class DiagResult(dict):
 
 
 def fetch_connector():
-    """Exact reviewed connector revision from GitHub (no Enigma request). Idempotent within a session."""
-    repo = f"{ATTEMPT_DIR}/enigma-src"
-    if not os.path.isdir(f"{repo}/.git"):
-        mark("connector_fetch_begin", rev=CONNECTOR_REV)
-        for cmd in (["git", "init", "-q", repo], ["git", "-C", repo, "fetch", "-q", "--depth", "1", "https://github.com/stokastisk-ai/enigma.git", CONNECTOR_REV],
-                    ["git", "-C", repo, "checkout", "-q", "FETCH_HEAD"]):
-            r = _sp.run(cmd, capture_output=True, text=True, timeout=300)
-            if r.returncode != 0:
-                verdict("connector_fetch", "FAIL", f"git {cmd[3] if len(cmd) > 3 else cmd[1]} rc={r.returncode}", stderr_tail=r.stderr[-400:])
-    head = _sp.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    if f"{repo}/connector" not in sys.path:
-        sys.path.insert(0, f"{repo}/connector")
-    import enigma_connector
-    ok = head == CONNECTOR_REV and enigma_connector.__file__.startswith(repo)
-    verdict("connector_fetch", "PASS" if ok else "FAIL", f"HEAD={head[:12]}", head=head)
+    """Exact reviewed connector revision from GitHub (no Enigma request), imported from exactly that checkout. Safe to call repeatedly."""
+    try:
+        repo = checkout_connector(CONNECTOR_REV)
+        provenance = import_connector(repo, globals())
+    except ConnectorFetchError as e:
+        verdict("connector_fetch", "FAIL", redact(str(e))[:400], head=CONNECTOR_REV)
+    verdict("connector_fetch", "PASS", "pinned commit and import path verified", head=CONNECTOR_REV, **provenance)
     return repo
 
 
@@ -308,7 +310,7 @@ def nb_03() -> list[dict]:
         code(NB03.STAGES),
         md("## 03-7. LIVE_PLAYGROUND: start the connector, then use the Enigma Playground"),
         code(NB03.LIVE),
-        md("## 03-7b. Live status (re-run freely)"),
+        md("## 03-7b. Live status and acceptance window (re-run freely)"),
         code(NB03.LIVE_STATUS),
         md("## 03-8. Safe shutdown (connector first, then the vLLM server)"),
         code(NB03.SHUTDOWN),
@@ -334,7 +336,7 @@ def main() -> int:
         cells = build()
         for c in cells:
             if c["cell_type"] == "code":
-                c["source"] = "".join(c["source"]).replace("__REV__", a.rev).splitlines(keepends=True)
+                c["source"] = "".join(c["source"]).replace("__CONNECTOR_FETCH__", CONNECTOR_FETCH).replace("__REV__", a.rev).splitlines(keepends=True)
         (OUT / f"{name}.ipynb").write_text(json.dumps(notebook(cells), indent=1, ensure_ascii=False) + "\n")
         print("wrote", OUT / f"{name}.ipynb")
     return 0

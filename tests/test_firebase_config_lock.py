@@ -39,4 +39,6 @@ def test_notebooks_pin_a_reachable_connector_revision_with_the_live_connector():
     assert _git("merge-base", "--is-ancestor", rev, "HEAD").returncode == 0, f"pinned connector {rev[:12]} is not in this branch's history"
     for path in ("connector/enigma_connector/live.py", "connector/enigma_connector/firebase.py"):
         assert _git("cat-file", "-e", f"{rev}:{path}").returncode == 0, f"pinned connector {rev[:12]} lacks {path} that notebook 03 uses"
-    assert "def scope_problems" in _git("show", f"{rev}:connector/enigma_connector/firebase.py").stdout
+    fb = _git("show", f"{rev}:connector/enigma_connector/firebase.py").stdout
+    assert "def scope_problems" in fb and "def verify_completion" in fb
+    assert "def start_verified" in _git("show", f"{rev}:connector/enigma_connector/live.py").stdout

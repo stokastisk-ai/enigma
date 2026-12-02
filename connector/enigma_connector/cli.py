@@ -188,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--faulthandler-log", default=None, help="file that receives every thread's stack on a fatal signal")
     g.add_argument("--hang-dump-s", type=float, default=0.0, help="also dump all thread stacks this often (finds hangs)")
     g.add_argument("--status-file", default=None, help="secret-free JSON status, rewritten atomically every few seconds")
+    g.add_argument("--parent-pid", type=int, default=0, help="stop gracefully if this process is no longer the parent (a restarted notebook kernel)")
     a = ap.parse_args(argv)
     try:                                                                           # 0 keeps its meaning: run until SIGTERM/SIGINT (or register-only exit)
         a.duration = finite_number("--duration", a.duration, maximum=86400.0, allow_minimum=True)
@@ -203,11 +204,23 @@ def main(argv: list[str] | None = None) -> int:
     ensure_loopback_bypass()                                                       # this process only: loopback vLLM traffic never goes through a proxy
     diag = DiagLog(a.diag_log) if a.diag_log else NULL_DIAG
     fh = FaultHandler(a.faulthandler_log, a.hang_dump_s) if a.faulthandler_log else None
-    stop = threading.Event()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: stop.set())
-    diag.emit("process_start", stage=a.stage, mode=a.mode, duration_s=a.duration)
+    stop, orphaned = threading.Event(), threading.Event()
     code, c = EXIT_OK, None
+
+    def request_stop() -> None:
+        stop.set()
+        if c is not None:
+            c.stop_event.set()                     # also interrupts a registration that is still backing off
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: request_stop())
+    if a.parent_pid:
+        def watch_parent() -> None:                # covers registration too: a dead notebook kernel never leaves a worker behind
+            while not stop.wait(0.5):
+                if os.getppid() != a.parent_pid:
+                    orphaned.set()
+                    request_stop()
+        threading.Thread(target=watch_parent, name="enigma-parent-watch", daemon=True).start()
+    diag.emit("process_start", stage=a.stage, mode=a.mode, duration_s=a.duration)
     try:
         if a.stage in OFFLINE_STAGES:
             code = _offline(a.stage, a, diag, stop)
@@ -239,7 +252,15 @@ def main(argv: list[str] | None = None) -> int:
         c = build(cfg, features=features, diag=diag)
         diag.emit("built", mode=cfg.mode, is_mock=c.is_mock, features=sorted(c.features), sdk_identity_fields=sorted(c.sdk_identity))
         try:
-            c.start()
+            if not stop.is_set():
+                c.start()
+        except RuntimeError:
+            if not stop.is_set():
+                raise
+            diag.emit("session_ending", reason="parent_exited" if orphaned.is_set() else "stop_signal")
+            diag.emit("stopped_before_registration")
+            code = EXIT_OK
+            return code
         except AuthError as e:
             print(f"registration refused: HTTP {e.status} {e.code} (check the runtime key)", file=sys.stderr)
             diag.emit("register_auth_error", status=e.status, code=e.code)
@@ -261,6 +282,8 @@ def main(argv: list[str] | None = None) -> int:
                 if time.monotonic() >= next_status:
                     write_status(a.status_file, c, "running", a.stage)
                     next_status = time.monotonic() + STATUS_EVERY_S
+        reason = "parent_exited" if orphaned.is_set() else "stop_signal" if stop.is_set() else "fatal" if c.stop_event.is_set() else "duration_elapsed"
+        diag.emit("session_ending", reason=reason)
         write_status(a.status_file, c, "stopping", a.stage)
         t0 = time.monotonic()
         c.stop()

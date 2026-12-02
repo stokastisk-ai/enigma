@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import signal
 import time
 import os
 import threading
+import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -21,7 +23,12 @@ import pytest
 from enigma_connector.config import Config
 from enigma_connector.firebase import SERVER_TIME, FirebaseApi, FirebaseSession, make_runtime_token, parse_runtime_token
 from enigma_connector.http import ApiError, AuthError
+from enigma_connector.diag import DiagLog
 from enigma_connector.jobs import JobExecutor
+from enigma_connector.live import LiveConnector, job_evidence
+from enigma_connector.runner import Connector
+from enigma_connector.spool import Spool
+from enigma_connector.stage_runner import _events
 
 FS, AUTH = os.environ.get("FIRESTORE_EMULATOR_HOST"), os.environ.get("FIREBASE_AUTH_EMULATOR_HOST")
 pytestmark = pytest.mark.skipif(not (FS and AUTH), reason="needs the Firebase Emulator Suite (auth + firestore)")
@@ -92,19 +99,19 @@ def _user_session(world):
     return s
 
 
-def _submit(world, job_id, content="Say hi"):
+def _submit(world, job_id, content="Say hi", runtime=RT):
     """Exactly the batch the browser sends (web/lib/firebase/data.ts submitJob), authenticated as the member, rules enforced."""
     s = _user_session(world)
     s.commit([
         s.write(f"workspaces/{WS}/jobs/{job_id}", {
-            "projectId": PRJ, "conversationId": "c1", "runtimeId": RT, "requestedBy": world["uid"], "status": "pending",
+            "projectId": PRJ, "conversationId": "c1", "runtimeId": runtime, "requestedBy": world["uid"], "status": "pending",
             "request": {"messages": [{"role": "user", "content": content}], "maxTokens": 32, "temperature": 0.0, "model": None},
             "attempt": 0, "maxAttempts": 2, "leaseOwner": None, "leaseExpiresAt": None, "lastEventSeq": 0, "eventCount": 0, "textChars": 0,
             "createdAt": SERVER_TIME, "claimedAt": None, "firstTokenAt": None, "finishedAt": None, "cancelRequestedAt": None, "errorCode": None,
             "errorMessage": None, "result": None, "assistantMessageId": None, "userMessageId": f"u_{job_id}"}, mask=False, exists=False),
         s.write(f"workspaces/{WS}/conversations/c1/messages/u_{job_id}", {"role": "user", "content": content, "jobId": job_id, "meta": {}, "createdAt": SERVER_TIME},
                 mask=False, exists=False),
-        s.write(f"workspaces/{WS}/conversations/c1", {"updatedAt": SERVER_TIME, "runtimeId": RT}),
+        s.write(f"workspaces/{WS}/conversations/c1", {"updatedAt": SERVER_TIME, "runtimeId": runtime}),
         # admission control (rules): 2 s gap + per-UTC-day counter, exactly as lib/auth/onboarding.ts nextJobCount computes it
         s.write(f"users/{world['uid']}", {"lastJobAt": SERVER_TIME, "jobDay": int(time.time() // 86400), "jobsToday": world.setdefault("jobs_today", 0) + 1}),
     ])
@@ -311,3 +318,241 @@ def test_a_job_for_another_project_runtime_is_never_claimed(world):
     _register(api)
     assert api.post("/api/v1/jobs/claim", {"lease_seconds": 30})["job"] is None
     assert a.get(f"workspaces/{WS}/jobs/job-other-rt")["status"] == "pending"
+
+
+# ------------------------------------------------------------------ 2026-12-02: durable completion evidence (real runner, real rules)
+class _CountingVllm:
+    """Isolated test double for the vLLM counter: it moves only when the echo model below generates."""
+    def __init__(self):
+        self.n = 0.0
+        self.last_error = None
+
+    def generation_tokens(self):
+        return self.n
+
+    def sample(self):
+        return None
+
+
+class _CountingEcho(_EchoLlm):
+    def __init__(self, chunks, vllm):
+        super().__init__(chunks)
+        self.vllm = vllm
+
+    def stream(self, messages, *, max_tokens, temperature, model):
+        for c in self.chunks:
+            self.vllm.n += 1
+            yield c
+
+
+def _faulty_opener(plan):
+    """Injects faults into the TERMINAL commit only (the one that creates the assistant message). plan: list consumed per terminal commit:
+    'ok' | 'refuse' (never sent) | 'lose' (applied by Firestore, response lost)."""
+    def opener(req, timeout):
+        terminal = req.full_url.endswith(":commit") and req.data and b"/messages/a_" in req.data
+        action = plan.pop(0) if terminal and plan else "ok"
+        if action == "refuse":
+            raise urllib.error.URLError("injected: commit never sent")
+        resp = urllib.request.urlopen(req, timeout=timeout)
+        if action == "lose":
+            resp.read()
+            resp.close()
+            raise urllib.error.URLError("injected: response lost after commit")
+        return resp
+    return opener
+
+
+def _run_jobs(world, tmp_path, job_ids, plan=()):
+    cfg = _cfg(world["token"], f"inst-{uuid.uuid4().hex[:6]}")
+    cfg.flush_interval_s, cfg.claim_poll_s, cfg.claim_poll_idle_s, cfg.heartbeat_interval_s = 0.01, 0.2, 0.2, 30.0
+    session = FirebaseSession(parse_runtime_token(world["token"]), opener=_faulty_opener(list(plan)))
+    api, vllm = FirebaseApi(cfg, session=session), _CountingVllm()
+    diag = DiagLog(tmp_path / "diag.jsonl")
+    c = Connector(cfg, api, _CountingEcho(["Hel", "lo"], vllm), None, vllm, Spool(str(tmp_path / "spool"), 1_000_000),
+                  features={"jobs"}, diag=diag, sleep=lambda s: time.sleep(min(s, 0.05)))
+    c.start()
+    try:
+        for i, jid in enumerate(job_ids):
+            if i:
+                time.sleep(2.1)                                              # admission control in the rules: 2 s between prompts
+            _submit(world, jid)
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline and not any(e.get("event") == "local_inference_completed" and e.get("job_id") == jid for e in _events(tmp_path / "diag.jsonl")):
+                time.sleep(0.1)
+    finally:
+        c.stop()
+    events = _events(tmp_path / "diag.jsonl")
+    return c, events, {j["job_id"]: j for j in job_evidence(events)}
+
+
+def test_a_completed_job_is_verified_by_read_back(world, tmp_path):
+    c, events, jobs = _run_jobs(world, tmp_path, ["job-verify-01"])
+    j = jobs["job-verify-01"]
+    assert j["accepted"], j
+    assert j["generation_delta"] == 2 and j["runtime_id"] == RT and j["run_id"] == c.run_id and c.stats["jobs_verified"] == 1
+    names = [e["event"] for e in events if e.get("job_id") == "job-verify-01"]
+    assert names.index("job_claimed") < names.index("local_inference_started") < names.index("job_events_committed") < names.index("job_completed") < names.index("job_verified")
+
+
+def test_events_uploaded_but_terminal_write_fails_is_not_success(world, tmp_path):
+    c, _, jobs = _run_jobs(world, tmp_path, ["job-verify-02"], plan=["refuse"] * 10)
+    j = jobs["job-verify-02"]
+    a = world["admin"]
+    assert j["claimed"] and j["inference_started"] and j["events_committed"]
+    assert not j["accepted"] and not j["verified"] and not j["completion_committed"] and j["outcome"] == "unverified"
+    assert "status is succeeded" in j["problems"]
+    assert a.get(f"workspaces/{WS}/jobs/job-verify-02")["status"] == "running"
+    assert a.get(f"workspaces/{WS}/conversations/c1/messages/a_job-verify-02") is None
+    assert c.stats["jobs_failed"] == 1 and c.stats["jobs_verified"] == 0
+
+
+def test_a_transient_completion_failure_is_retried_and_then_verified(world, tmp_path):
+    _, _, jobs = _run_jobs(world, tmp_path, ["job-verify-03"], plan=["refuse", "refuse"])
+    assert jobs["job-verify-03"]["accepted"], jobs
+
+
+def test_a_lost_completion_response_is_idempotent_not_duplicated(world, tmp_path):
+    _, events, jobs = _run_jobs(world, tmp_path, ["job-verify-04"], plan=["lose"])
+    assert jobs["job-verify-04"]["accepted"], jobs
+    assert [e.get("idempotent") for e in events if e.get("event") == "job_completed"] == [True]          # the retry found it already committed
+    assert world["admin"].get(f"workspaces/{WS}/conversations/c1/messages/a_job-verify-04")["content"] == "Hello"
+
+
+def test_multiple_distinct_jobs_are_each_verified(world, tmp_path):
+    c, _, jobs = _run_jobs(world, tmp_path, ["job-multi-001", "job-multi-002"])
+    assert len(jobs) == 2 and all(j["accepted"] for j in jobs.values()) and c.stats["jobs_verified"] == 2
+
+
+def test_verification_rejects_a_job_this_process_did_not_commit(world):
+    api = FirebaseApi(_cfg(world["token"]))
+    assert api.verify_completion("never-attempted")["verified"] is False
+
+
+# ------------------------------------------------------------------ 2026-12-02: the supervised live connector end to end (emulator, mock runtime)
+@pytest.fixture()
+def mock_world(world):
+    a, now = world["admin"], datetime.now(timezone.utc)
+    email, pw = f"rt-{uuid.uuid4().hex[:8]}@runtimes.invalid", uuid.uuid4().hex
+    uid = _sign_up(email, pw, verified=False)
+    a.commit([a.write(f"workspaces/{WS}/runtimes/rtM", {"projectId": PRJ, "name": "kaggle", "isMock": True, "servedModel": None, "tp": None, "pp": None,
+                                                        "maxModelLen": None, "capabilities": {}, "binaryIdentity": {}, "lastHeartbeatAt": None, "registeredAt": None,
+                                                        "disabled": False, "activeRunId": None, "createdBy": world["uid"], "createdAt": now}, mask=False),
+              a.write(f"runtimeIdentities/{uid}", {"workspaceId": WS, "projectId": PRJ, "runtimeId": "rtM", "isMock": True, "label": "emu", "createdBy": world["uid"],
+                                                   "createdAt": now, "expiresAt": now + timedelta(days=1), "revoked": False, "revokedAt": None}, mask=False)])
+    return {**world, "mock_token": make_runtime_token(KEY, PROJECT, email, pw, WS, PRJ, "rtM")}
+
+
+def _live(mock_world, tmp_path, monkeypatch):
+    for k, v in {"ENIGMA_HEARTBEAT_S": "1", "ENIGMA_UPLOAD_S": "1", "ENIGMA_CLAIM_POLL_S": "0.5", "ENIGMA_CLAIM_POLL_IDLE_S": "1", "ENIGMA_MOCK_TOKEN_DELAY_S": "0.01"}.items():
+        monkeypatch.setenv(k, v)
+    return LiveConnector(tmp_path, token_getter=lambda: mock_world["mock_token"], vllm_url="http://127.0.0.1:9", model="mock-model", mode="mock",
+                         extra_args=("--gpu-interval", "0.3", "--vllm-interval", "0.5", "--upload-interval", "1"))
+
+
+SCOPE = {"workspace_id": WS, "project_id": PRJ, "runtime_id": "rtM"}
+
+
+def _wait_verdict(lc, n, want="PLAYGROUND_PASS", timeout=40):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        v = lc.playground_verdict(n)
+        if v[0] == want:
+            return v
+        time.sleep(0.3)
+    return lc.playground_verdict(n)
+
+
+def test_live_connector_serves_two_prompts_then_stops_cleanly_and_history_remains(mock_world, tmp_path, monkeypatch):
+    a, lc = mock_world["admin"], _live(mock_world, tmp_path, monkeypatch)
+    lc.start_verified(120, SCOPE, registration_timeout_s=30, heartbeat_timeout_s=30, upload_timeout_s=30)
+    try:
+        assert lc.connector_state()[0] == "CONNECTOR_HEALTHY" and lc.playground_verdict(2)[0] == "PLAYGROUND_NOT_TESTED"
+        run = lc.status()["run_id"]
+        _submit(mock_world, "job-live-0001", runtime="rtM")
+        assert _wait_verdict(lc, 2, "PLAYGROUND_PARTIAL")[0] == "PLAYGROUND_PARTIAL", lc.job_evidence()
+        time.sleep(2.1)
+        _submit(mock_world, "job-live-0002", runtime="rtM")
+        assert _wait_verdict(lc, 2)[0] == "PLAYGROUND_PASS", lc.job_evidence()
+        assert lc.running                                                    # keeps serving: it does not stop after a successful job
+    finally:
+        first, second = lc.stop(), lc.stop()                                 # explicit and repeated stop
+    assert first["state"] == "CONNECTOR_STOPPED" and first["run_closed"] and second["returncode"] == 0
+    assert lc.playground_verdict(2)[0] == "PLAYGROUND_PASS"
+    assert a.get(f"workspaces/{WS}/runs/{run}")["status"] == "ended"
+    assert a.get(f"workspaces/{WS}/jobs/job-live-0001")["status"] == "succeeded"
+
+
+def test_session_timeout_ends_the_run(mock_world, tmp_path, monkeypatch):
+    lc = _live(mock_world, tmp_path, monkeypatch)
+    lc.start_verified(30, SCOPE, registration_timeout_s=30, heartbeat_timeout_s=20, upload_timeout_s=20)
+    run = lc.status()["run_id"]
+    deadline = time.monotonic() + 60
+    while lc.running and time.monotonic() < deadline:
+        time.sleep(0.5)
+    assert lc.connector_state() == ("CONNECTOR_STOPPED", "session limit reached")
+    assert mock_world["admin"].get(f"workspaces/{WS}/runs/{run}")["status"] == "ended"
+
+
+def test_process_death_is_failure_and_a_restart_aborts_only_the_dead_run(mock_world, tmp_path, monkeypatch):
+    a, lc = mock_world["admin"], _live(mock_world, tmp_path, monkeypatch)
+    lc.start_verified(120, SCOPE, registration_timeout_s=30, heartbeat_timeout_s=30, upload_timeout_s=30)
+    dead_run = lc.status()["run_id"]
+    os.kill(lc.proc.status()["pid"], signal.SIGKILL)
+    lc.proc.wait(10)
+    assert lc.connector_state()[0] == "CONNECTOR_FAILED" and lc.playground_verdict()[0] == "CONNECTOR_FAILED"
+    assert a.get(f"workspaces/{WS}/runs/{dead_run}")["status"] == "active"                  # nobody could close it
+    lc.stop()
+    lc.start_verified(120, SCOPE, registration_timeout_s=30, heartbeat_timeout_s=30, upload_timeout_s=30)
+    try:
+        new_run = lc.status()["run_id"]
+        assert a.get(f"workspaces/{WS}/runs/{dead_run}")["status"] == "aborted" and a.get(f"workspaces/{WS}/runs/{new_run}")["status"] == "active"
+    finally:
+        lc.stop()
+    assert a.get(f"workspaces/{WS}/runs/{new_run}")["status"] == "ended" and a.get(f"workspaces/{WS}/runs/{dead_run}")["status"] == "aborted"
+
+
+@pytest.mark.parametrize("prompts,expected", [(2, "PLAYGROUND_PASS"), (1, "PLAYGROUND_PARTIAL"), (0, "PLAYGROUND_NOT_TESTED")])
+def test_notebook_03_acceptance_window_and_shutdown_cells_with_the_real_live_connector(mock_world, tmp_path, monkeypatch, prompts, expected):
+    """The generated 03-7b / 03-8 cell sources run against a real supervised connector: prompts arrive while 03-7b is waiting ("Run All")."""
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("nb03_cells", Path(__file__).resolve().parents[2] / "scripts" / "kaggle_cells" / "nb03_firebase.py")
+    cells = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cells)
+    results: dict[str, dict] = {}
+    lc = _live(mock_world, tmp_path, monkeypatch)
+
+    class Serverctl:
+        def safe_stop(self, server):
+            assert not lc.running, "the connector is stopped before the model server"
+            return {"action": "package_stop", "report": {"group_gone": True}}
+
+    def put(step, status, reason, **_):
+        results[step] = {"status": status, "reason": reason}
+
+    ns = {"RESULTS": results, "record": put, "verdict": put, "require": lambda *a: None, "mark": lambda *a, **k: None, "rmark": lambda *a, **k: True,
+          "redact": lambda s: s, "gpu_query": dict, "json": json, "time": time, "pathlib": __import__("pathlib"), "ATTEMPT_DIR": str(tmp_path),
+          "server": type("S", (), {"health": lambda self: True})(), "serverctl": Serverctl(), "DiagnosticStop": RuntimeError, "live": lc,
+          "api": type("A", (), {"project": PRJ, "rt": "rtM"})(), "SESSION_MODE": "FINITE_ACCEPTANCE", "NO_PROMPT_TEST": False}
+
+    def human():
+        for i in range(prompts):
+            time.sleep(2.5)
+            _submit(mock_world, f"job-cell-{i}001", runtime="rtM")
+
+    lc.start_verified(120, SCOPE, registration_timeout_s=30, heartbeat_timeout_s=30, upload_timeout_s=30)
+    th = threading.Thread(target=human)
+    try:
+        th.start()
+        window = cells.LIVE_STATUS if prompts == 2 else cells.LIVE_STATUS.replace("WAIT_MINUTES = 20", "WAIT_MINUTES = 0.3")
+        exec(window, ns)
+        th.join()
+        assert results["playground"]["status"] == expected, lc.job_evidence()
+        assert lc.running, "the acceptance window never stops the connector itself"
+        exec(cells.SHUTDOWN, ns)
+    finally:
+        th.join()
+        lc.stop()
+    assert results["playground"]["status"] == expected and results["connector_shutdown"]["status"] == "PASS" and results["server_shutdown"]["status"] == "PASS"
+    evidence = json.loads((tmp_path / "job-evidence.json").read_text())
+    assert len([j for j in evidence["jobs"] if j["accepted"]]) == prompts

@@ -1,6 +1,7 @@
 """Offline tests (no emulator, no network) for the 2026-12-01 connector changes: missing-index classification, Firebase-cadence stage
-thresholds, event-driven QUICK_SMOKE evidence, efb1 redaction, status file, and the live-connector verdict. Every input is synthetic and
-exists only inside this test; none of it is evidence of inference or telemetry."""
+thresholds, event-driven QUICK_SMOKE evidence, efb1 redaction, status file, and the status file. Every input is synthetic and
+exists only inside this test; none of it is evidence of inference or telemetry.
+The live-connector acceptance rules are tested in test_live_acceptance.py."""
 from __future__ import annotations
 
 import io
@@ -13,7 +14,6 @@ from enigma_connector import cli, stage_runner
 from enigma_connector.diag import redact
 from enigma_connector.firebase import FirebaseSession, _precondition, make_runtime_token, parse_runtime_token
 from enigma_connector.http import ApiError
-from enigma_connector.live import LiveConnector, LiveConnectorError
 
 
 def _http_error(status, body):
@@ -94,30 +94,3 @@ def test_status_file_is_atomic_and_secret_free(tmp_path):
     d = json.loads(p.read_text())
     assert d["state"] == "running" and d["project_id"] == "j" and d["verified"] is True and not (tmp_path / "status.json.tmp").exists()
     assert "token" not in json.dumps(d).lower()
-
-
-def _live_with(tmp_path, events, status=None):
-    lc = LiveConnector(tmp_path, token_getter=lambda: "x", vllm_url="http://127.0.0.1:8000", model="m")
-    lc.events = lambda: events                                                 # type: ignore[method-assign]
-    lc.reported = lambda: status or {}                                         # type: ignore[method-assign]
-    return lc
-
-
-def test_live_verdict_is_honest(tmp_path):
-    healthy = _ev(register_ok=1, registration_verified=1, heartbeat_ok=3, upload_ok=2, claim_ok=10)
-    assert _live_with(tmp_path, healthy).playground_verdict()[0] == "PLAYGROUND_NOT_TESTED"
-    ok = healthy + [{"event": "local_inference_started"}, {"event": "local_inference_completed", "outcome": "succeeded"}]
-    assert _live_with(tmp_path, ok).playground_verdict()[0] == "PASS"
-    bad = healthy + [{"event": "local_inference_started"}, {"event": "local_inference_completed", "outcome": "failed"}]
-    assert _live_with(tmp_path, bad).playground_verdict()[0] == "FAIL"
-    assert _live_with(tmp_path, healthy + _ev(claim_missing_index=1)).playground_verdict()[0] == "FAIL"
-    assert _live_with(tmp_path, healthy + [{"event": "local_inference_started"}]).playground_verdict()[0] == "INCONCLUSIVE"
-
-
-def test_live_scope_check_and_bounds(tmp_path):
-    lc = _live_with(tmp_path, [], {"workspace_id": "w", "project_id": "j", "runtime_id": "r"})
-    assert lc.verify_scope({"workspace_id": "w", "project_id": "j", "runtime_id": "r"}) == []
-    assert lc.verify_scope({"project_id": "other"}) != []
-    with pytest.raises(LiveConnectorError):
-        lc.start(session_s=5)
-    assert lc.stop()["stopped"] is False

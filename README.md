@@ -21,6 +21,7 @@ FastAPI is local-only (no hosted endpoint). Architecture: [docs/FIREBASE.md](doc
 ```bash
 python3.13 -m pip install -r apps/api/requirements-dev.txt nvidia-ml-py prometheus_client   # no venv/uv by policy
 python3.13 -m pytest --ignore=tests/firebase_emulator           # API (local), connector, SQL, notebooks
+npm ci --prefix firebase && npm ci --prefix apps/web             # restores node_modules (not kept in a cleaned checkout)
 firebase emulators:exec --only auth,firestore --project demo-enigma \
   "npm --prefix firebase run test:rules && python3.13 -m pytest -q tests/firebase_emulator && npm --prefix apps/web run test:e2e"
 # rules + connector + browser suite on the emulators (run `npm --prefix apps/web run build:e2e` first)
