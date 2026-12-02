@@ -20,7 +20,7 @@ jobs:
           python-version: "3.13"
       - run: sudo apt-get update && sudo apt-get install -y postgresql postgresql-client
       - run: pip install -r apps/api/requirements.txt -r apps/api/requirements-dev.txt nvidia-ml-py prometheus_client
-      - run: python -m pytest --ignore=tests/firebase_emulator
+      - run: python -m pytest -rs --ignore=tests/firebase_emulator
       - run: python scripts/audit_firestore_indexes.py      # every query shape has its composite index (static; no credentials)
 
   firebase-emulator:
@@ -38,7 +38,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - run: pip install -r apps/api/requirements-dev.txt
+      - run: pip install -r apps/api/requirements-dev.txt nvidia-ml-py prometheus_client   # the connector's runtime imports (present on Kaggle)
       - run: npm ci --prefix firebase --no-audit --no-fund
       - run: npm ci --prefix apps/web --no-audit --no-fund
       - run: npm --prefix apps/web run build:e2e      # static export wired to the emulators (demo-enigma); never deployed
