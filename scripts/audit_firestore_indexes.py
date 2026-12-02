@@ -90,6 +90,8 @@ QUERIES: tuple[Q, ...] = (
       eq=("runtimeId", "status")),
     Q("jobs_pending", CONNECTOR, '[("runtimeId", "EQUAL", self.rt), ("status", "EQUAL", "pending")], [("createdAt", "ASCENDING")], limit=5', "jobs",
       eq=("runtimeId", "status"), order=(("createdAt", "ASCENDING"),)),
+    Q("job_events_of_attempt", CONNECTOR, 'self.s.query(self._job_path(job_id), "events", [("attempt", "EQUAL", want["attempt"])], limit=1000)', "events",
+      eq=("attempt",), note="completion read-back; equality only, sorted client-side"),
     Q("jobs_expired_leases", CONNECTOR, '("leaseExpiresAt", "LESS_THAN", now)], [("leaseExpiresAt", "ASCENDING")], limit=3', "jobs", eq=("runtimeId", "status"),
       ineq="leaseExpiresAt", order=(("leaseExpiresAt", "ASCENDING"),)),
 )

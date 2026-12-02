@@ -89,6 +89,9 @@ class MockVllm:
                 if v <= le:
                     self.counts[name][i] += 1
 
+    def generation_tokens(self) -> float:
+        return self.gen
+
     def _hist(self, name):
         # counts[] is already cumulative: record_request increments every bucket whose bound is >= the observation
         cum = list(self.counts[name])

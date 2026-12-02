@@ -90,6 +90,13 @@ class VllmSampler:
             raise ValueError("metrics response too large")
         return raw.decode("utf-8", "replace")
 
+    def generation_tokens(self) -> float | None:
+        """Current ``vllm:generation_tokens_total`` without touching the sampler's epoch state (job evidence). None if unavailable."""
+        try:
+            return parse_exposition(self._fetch())["generation_tokens_total"]
+        except Exception:                                                       # noqa: BLE001 - evidence only
+            return None
+
     def sample(self, now: datetime | None = None) -> dict | None:
         try:
             text = self._fetch()

@@ -291,6 +291,7 @@ class FirebaseApi:
         self._ident: dict | None = None
         self.on_event: Callable[..., None] | None = None  # set by the Connector: sanitised lifecycle events into its diagnostic log
         self.run_id: str | None = None
+        self._completions: dict[str, dict] = {}           # job_id -> what this process tried to commit (hash, final_seq, attempt)
 
     def _emit(self, event: str, **fields: Any) -> None:
         if self.on_event is not None:
@@ -541,7 +542,7 @@ class FirebaseApi:
                 raise
             req = j["request"]
             self._jobs[job_id] = {"owner": self.cfg.instance_id, "attempt": attempt, "parts": [], "text_chars": 0}
-            self._emit("job_claimed", job=job_id[:8], attempt=attempt, project_id=str(j.get("projectId", ""))[:8])
+            self._emit("job_claimed", job_id=job_id, attempt=attempt, runtime_id=self.rt, run_id=self.run_id, project_id=str(j.get("projectId", "")))
             return {"job": {"job_id": job_id, "conversation_id": j["conversationId"], "attempt": attempt, "lease_expires_at": lease_until.isoformat(),
                             "next_event_seq": int(j["lastEventSeq"]) + 1,
                             "request": {"messages": req["messages"], "max_tokens": req["maxTokens"], "temperature": req["temperature"], "model": req.get("model")}},
@@ -608,32 +609,90 @@ class FirebaseApi:
                     continue
                 raise
             mine["parts"], mine["text_chars"] = parts, text_chars
+            if has_delta:
+                self._emit("job_events_committed", job_id=job_id, first_seq=first, last_seq=lastseq, attempt=mine["attempt"])
             return {"last_event_seq": lastseq, "accepted": len(run), "duplicates": dups, "first_new_seq": first,
                     "cancel_requested": j["status"] == "cancel_requested"}
         raise Transient("job_contended")
 
     def complete(self, job_id: str, final_seq: int, text_sha256: str, result: dict) -> dict:
+        for _ in range(4):                                            # a user pressing Stop changes updateTime: re-read and re-check
+            j = self.s.get(self._job_path(job_id))
+            if j and j["status"] == "succeeded":
+                if (j.get("result") or {}).get("textSha256") == text_sha256:
+                    self._jobs.pop(job_id, None)
+                    self._emit("job_completed", job_id=job_id, final_seq=final_seq, idempotent=True)
+                    return {"status": "succeeded", "idempotent": True, "assistant_message_id": j.get("assistantMessageId")}
+                raise ApiError(409, "conflict", "conflict")
+            mine = self._held(job_id, j)
+            if final_seq != int(j["lastEventSeq"]):
+                raise ApiError(409, "sequence_mismatch", "sequence mismatch", {"expected_seq": int(j["lastEventSeq"])})
+            text = "".join(mine["parts"])
+            if hashlib.sha256(text.encode("utf-8")).hexdigest() != text_sha256:
+                raise ApiError(422, "hash_mismatch", "hash mismatch")
+            msg = f"a_{job_id}"
+            res = {**{k: v for k, v in result.items() if v is not None}, "finalSeq": final_seq, "textSha256": text_sha256}
+            self._completions[job_id] = {"text_sha256": text_sha256, "final_seq": final_seq, "attempt": mine["attempt"]}
+            try:
+                self.s.commit([
+                    self.s.write(f"{self.base}/conversations/{j['conversationId']}/messages/{msg}",
+                                 {"role": "assistant", "content": text, "jobId": job_id, "meta": {"measured": result, "runtimeId": self.rt}, "createdAt": SERVER_TIME},
+                                 mask=False, exists=False),
+                    self.s.write(self._job_path(job_id), {"status": "succeeded", "result": res, "assistantMessageId": msg, "finishedAt": SERVER_TIME, "leaseExpiresAt": None},
+                                 update_time=j["_updateTime"])])
+            except ApiError as e:
+                if _precondition(e):
+                    continue
+                raise
+            self._jobs.pop(job_id, None)
+            self._emit("job_completed", job_id=job_id, final_seq=final_seq, idempotent=False)
+            return {"status": "succeeded", "idempotent": False, "assistant_message_id": msg}
+        raise Transient("job_contended")
+
+    def completion_attempted(self, job_id: str) -> bool:
+        return job_id in self._completions
+
+    def verify_completion(self, job_id: str) -> dict:
+        """READ BACK what this process committed, with the runtime's own identity. Durable success means: the job document is ``succeeded`` for this
+        runtime/project/lease/attempt with the committed hash and final sequence, and this attempt's stored event documents are gap-free up to that
+        sequence and reassemble to exactly that hash. The assistant message cannot be read by a runtime (by design), but the Security Rules only
+        allow ``succeeded`` if ``a_<job>`` exists after the same atomic commit, and only allow that message if its SHA-256 equals
+        ``result.textSha256``; a job document in this state therefore proves the committed message."""
+        want = self._completions.get(job_id)
+        if want is None:
+            return {"verified": False, "failed": ["no completion was attempted by this process"]}
         j = self.s.get(self._job_path(job_id))
-        if j and j["status"] == "succeeded":
-            if (j.get("result") or {}).get("textSha256") == text_sha256:
-                return {"status": "succeeded", "idempotent": True, "assistant_message_id": j.get("assistantMessageId")}
-            raise ApiError(409, "conflict", "conflict")
-        mine = self._held(job_id, j)
-        if final_seq != int(j["lastEventSeq"]):
-            raise ApiError(409, "sequence_mismatch", "sequence mismatch", {"expected_seq": int(j["lastEventSeq"])})
-        text = "".join(mine["parts"])
-        if hashlib.sha256(text.encode("utf-8")).hexdigest() != text_sha256:
-            raise ApiError(422, "hash_mismatch", "hash mismatch")
-        msg = f"a_{job_id}"
-        res = {**{k: v for k, v in result.items() if v is not None}, "finalSeq": final_seq, "textSha256": text_sha256}
-        self.s.commit([
-            self.s.write(f"{self.base}/conversations/{j['conversationId']}/messages/{msg}",
-                         {"role": "assistant", "content": text, "jobId": job_id, "meta": {"measured": result, "runtimeId": self.rt}, "createdAt": SERVER_TIME}, mask=False, exists=False),
-            self.s.write(self._job_path(job_id), {"status": "succeeded", "result": res, "assistantMessageId": msg, "finishedAt": SERVER_TIME, "leaseExpiresAt": None},
-                         update_time=j["_updateTime"])])
-        self._jobs.pop(job_id, None)
-        self._emit("job_completed", job=job_id[:8], final_seq=final_seq)
-        return {"status": "succeeded", "idempotent": False, "assistant_message_id": msg}
+        if j is None:
+            return {"verified": False, "failed": ["job document not found"]}
+        res = j.get("result") or {}
+        checks = {
+            "status is succeeded": j.get("status") == "succeeded",
+            "job belongs to this runtime": j.get("runtimeId") == self.rt,
+            "job belongs to this project": j.get("projectId") == self.project,
+            "lease owner is this connector": j.get("leaseOwner") == self.cfg.instance_id,
+            "attempt matches": int(j.get("attempt") or 0) == want["attempt"],
+            "assistant message id committed": j.get("assistantMessageId") == f"a_{job_id}",
+            "result hash matches": res.get("textSha256") == want["text_sha256"],
+            "final sequence matches": res.get("finalSeq") == want["final_seq"] == j.get("lastEventSeq"),
+            "finishedAt is a server timestamp": isinstance(j.get("finishedAt"), datetime),
+        }
+        docs = self.s.query(self._job_path(job_id), "events", [("attempt", "EQUAL", want["attempt"])], limit=1000)
+        events = sorted((e for d in docs for e in (d.get("events") or [])), key=lambda e: int(e["seq"]))
+        seqs = [int(e["seq"]) for e in events]
+        parts: list[str] = []
+        deltas = 0
+        for e in events:
+            if e.get("kind") == "reset":
+                parts = []
+            elif e.get("kind") == "delta":
+                deltas += 1
+                parts.append(e.get("text") or "")
+        checks["streamed events are gap-free to the final sequence"] = bool(seqs) and seqs == list(range(seqs[0], want["final_seq"] + 1))
+        checks["at least one streamed delta"] = deltas > 0
+        checks["streamed events reassemble to the committed hash"] = hashlib.sha256("".join(parts).encode("utf-8")).hexdigest() == want["text_sha256"]
+        failed = [name for name, ok in checks.items() if not ok]
+        return {"verified": not failed, "failed": failed, "status": j.get("status"), "event_docs": len(docs), "delta_events": deltas,
+                "final_seq": want["final_seq"], "attempt": want["attempt"], "assistant_message_id": j.get("assistantMessageId")}
 
     def fail(self, job_id: str, code: str, message: str, retryable: bool) -> dict:
         j = self.s.get(self._job_path(job_id))

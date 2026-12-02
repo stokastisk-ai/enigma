@@ -52,8 +52,8 @@ def test_03_gates_order_live_connector_and_honest_verdicts():
     _, code = cells(N3)
     text = "\n".join(code)
     order = [text.index(s) for s in ('verdict("runtime_identity", "PASS"', 'verdict("runtime_scope"', '"runtime_query"', "WHEEL_SHA256 =", "server.start_and_wait",
-                                     'CONNECTOR_TEST_MODE = "QUICK_SMOKE"', "live.start(session_s=", "live.playground_verdict()", "live.stop(", "serverctl.safe_stop",
-                                     "END_TO_END_PASS")]
+                                     'CONNECTOR_TEST_MODE = "QUICK_SMOKE"', "live.start_verified(", "live.playground_verdict(REQUIRED_DISTINCT_JOBS)",
+                                     "live.stop(grace_s=20)", "serverctl.safe_stop", "END_TO_END_PASS")]
     assert order == sorted(order), "readiness -> wheel -> server -> smoke -> live -> verdict -> connector stop -> server stop -> acceptance"
     assert "MOCK runtime" in text and "PRODUCTION_INDEX_NOT_READY" in text and "PLAYGROUND_NOT_TESTED" in text and "CONNECTOR_HEALTHY" in text
     # the scope/index readiness gate runs before the wheel is even downloaded
@@ -61,7 +61,8 @@ def test_03_gates_order_live_connector_and_honest_verdicts():
     # thresholds are maintained connector code: no notebook monkey-patching of stage_runner.evaluate
     assert "stage_runner.evaluate =" not in text and "def firebase_evaluate" not in text
     # no finite 420 s 'full' window as the only Playground mechanism
-    assert 'stage("full")' not in text and "SESSION_MINUTES = 60" in text and "STOP_AFTER_FIRST_JOB = False" in text
+    assert 'stage("full")' not in text and "SESSION_MINUTES = 60" in text and "STOP_AFTER_REQUIRED_JOBS = False" in text and "REQUIRED_DISTINCT_JOBS = 2" in text
+    assert "live.start(session_s=" not in text and "except LiveStartupError" in text                 # unverified background starts are gone
     assert re.search(r'CONNECTOR_REV = "[0-9a-f]{40}"', text)
     assert '"--upload-interval", "30.0"' in text, "Firebase quota-safe telemetry cadence"
     durations = json.loads(re.search(r"DURATION = (\{[^}]+\})", text).group(1).replace("'", '"'))

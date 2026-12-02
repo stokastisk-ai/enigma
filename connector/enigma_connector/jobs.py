@@ -21,6 +21,7 @@ from .http import ApiClient, ApiError, AuthError, Transient
 log = logging.getLogger("enigma.jobs")
 MAX_EVENTS_PER_REQUEST = 64
 MAX_BATCH_CHUNKS = 32
+COMPLETE_RETRY_DELAYS_S = (0.5, 1.0, 2.0, 4.0)       # /complete is idempotent (same text hash): a lost response is safe to repeat
 
 
 class StreamingLlm(Protocol):
@@ -209,8 +210,17 @@ class JobExecutor:
             if t_first is not None and chunks > 1 and t_end > t_first:
                 result["chunks_per_s"] = (chunks - 1) / (t_end - t_first)
             result = {k: v for k, v in result.items() if v is not None}
-            self.api.post(f"/api/v1/jobs/{job_id}/complete", {"final_seq": seq - 1, "text_sha256": hashlib.sha256(text.encode()).hexdigest(), "result": result})
-            return "succeeded"
+            done_body = {"final_seq": seq - 1, "text_sha256": hashlib.sha256(text.encode()).hexdigest(), "result": result}
+            for delay in (*COMPLETE_RETRY_DELAYS_S, None):
+                try:
+                    self.api.post(f"/api/v1/jobs/{job_id}/complete", done_body)
+                    return "succeeded"
+                except Transient:
+                    if delay is None:
+                        break
+                    self.sleep(delay)
+            log.warning("job %s: completion could not be confirmed", job_id[:8])
+            return "completion_unconfirmed"                       # the runner reads the job back: only Firestore decides
         except _Aborted as a:
             stop.set()
             log.warning("job %s abandoned: %s", job_id[:8], a)

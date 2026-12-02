@@ -42,7 +42,7 @@ class Connector:
         self.fatal: Exception | None = None
         self.run_id: str | None = None
         self.runtime_id: str | None = None
-        self.stats = {"batches_sent": 0, "batches_spooled": 0, "batches_dropped": 0, "jobs_done": 0, "jobs_failed": 0, "heartbeats_failed": 0, "jobs_succeeded": 0}
+        self.stats = {"batches_sent": 0, "batches_spooled": 0, "batches_dropped": 0, "jobs_done": 0, "jobs_failed": 0, "heartbeats_failed": 0, "jobs_succeeded": 0, "jobs_verified": 0}
         self._threads: list[threading.Thread] = []
         self.executor = JobExecutor(api, llm, cfg, sleep=sleep, is_mock=is_mock)
         self._gpu_buf: list[dict] = []
@@ -232,6 +232,36 @@ class Connector:
             self._wait(max(0.0, self.cfg.gpu_interval_s - (time.monotonic() - t0)))
 
     # ---------------------------------------------------------------- jobs
+    def _generation_tokens(self) -> float | None:
+        read = getattr(self.vllm, "generation_tokens", None)
+        return read() if read else None
+
+    def _verify_job(self, job_id: str, outcome: str, tokens_before: float | None) -> str:
+        """After a completion was ATTEMPTED, only a Firestore read-back decides the outcome (a lost response can hide either result)."""
+        attempted = getattr(self.api, "completion_attempted", None)
+        if attempted is None or not attempted(job_id):
+            return "failed" if outcome == "completion_unconfirmed" else outcome
+        after = self._generation_tokens()
+        delta = None if after is None or tokens_before is None else after - tokens_before
+        report: dict = {"verified": False, "failed": ["read-back did not complete"]}
+        for wait in (0.0, 1.0, 3.0):
+            if wait:
+                self.sleep(wait)
+            try:
+                report = self.api.verify_completion(job_id)
+                break
+            except AuthError:
+                raise
+            except (Transient, ApiError) as e:
+                report = {"verified": False, "failed": [f"read-back failed: {type(e).__name__}"]}
+        ok = bool(report.get("verified"))
+        self.diag.emit("job_verified" if ok else "job_unverified", job_id=job_id, run_id=self.run_id, runtime_id=self.runtime_id, local_outcome=outcome,
+                       generation_delta=delta, **{k: report.get(k) for k in ("failed", "event_docs", "delta_events", "final_seq", "attempt", "assistant_message_id")})
+        if ok:
+            self.stats["jobs_verified"] += 1
+            return "succeeded"
+        return "unverified"
+
     def _job_loop(self) -> None:
         delays = backoff_delays(0.5, 15.0)
         pacer = ClaimPacer(self.cfg.claim_poll_s, self.cfg.claim_poll_idle_s, self.cfg.claim_hot_window_s)
@@ -260,16 +290,19 @@ class Connector:
                 if self._wait(pacer.next_wait(r.get("poll_after_ms", 1000) / 1000.0 if pacer.idle == pacer.fast else 0.0)):
                     return
                 continue
-            self.diag.emit("local_inference_started", job=str(job.get("job_id", ""))[:8], attempt=job.get("attempt"))
+            job_id = str(job.get("job_id", ""))
+            tokens_before = self._generation_tokens()
+            self.diag.emit("local_inference_started", job_id=job_id, attempt=job.get("attempt"), run_id=self.run_id)
             try:
                 outcome = self.executor.run(job)
             except AuthError:
                 raise
             except Exception as e:                                               # noqa: BLE001
-                log.error("job %s crashed: %s", job["job_id"][:8], type(e).__name__)
+                log.error("job %s crashed: %s", job_id[:8], type(e).__name__)
                 outcome = "failed"
             pacer.on_activity()
-            self.diag.emit("local_inference_completed", job=str(job.get("job_id", ""))[:8], outcome=outcome)
+            outcome = self._verify_job(job_id, outcome, tokens_before)
+            self.diag.emit("local_inference_completed", job_id=job_id, outcome=outcome)
             if outcome == "succeeded":
                 self.stats["jobs_succeeded"] += 1
             self.stats["jobs_done" if outcome in ("succeeded", "cancelled") else "jobs_failed"] += 1
