@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the three canonical Kaggle notebooks for Enigma on Firebase Spark (outputs never stored):
+"""Generate the four canonical Kaggle notebooks for Enigma on Firebase Spark (outputs never stored):
 
   01_enigma_kaggle_platform_firebase_diagnostics   CPU only: environment, bounded HTTPS reachability, runtime credential, authorised and
                                                    unauthorised Firestore access, durable diagnostic events. No Stokastisk, no CUDA, no LLM.
@@ -7,8 +7,14 @@
   03_enigma_stokastisk_build5_firebase_integration GPU: build-5 + the Enigma Firebase connector: production readiness (scope + index) before
                                                    the GPU, QUICK_SMOKE, a LIVE_PLAYGROUND background connector for real interactive prompts,
                                                    safe shutdown, per-layer acceptance (cells: scripts/kaggle_cells/nb03_firebase.py).
+  04_enigma_stokastisk_build5_gemma3_1b_parallel_firebase
+                                                   GPU: original google/gemma-3-1b-it in float32 on build 5: TP=1, TP=2 with PP=1, TP=1 with
+                                                   PP=2 (per-worker proof, serving, benchmark), a gate for the combined mode, live Playground
+                                                   for one mode, evidence ZIP (cells: scripts/kaggle_cells/nb04_gemma.py).
 
-    python3.13 scripts/build_kaggle_firebase_notebooks.py --rev <40-hex enigma commit containing connector/enigma_connector/firebase.py>
+    python3.13 scripts/build_kaggle_firebase_notebooks.py --rev <40-hex pin of notebooks 01-03> --nb04-rev <40-hex pin of notebook 04>
+
+Notebooks 01-03 and notebook 04 are pinned separately, so adding to the connector never changes the validated notebook 03.
 
 The proven provider-independent cells (prelude, wheel verification + install, server start, real inference, build-5-safe shutdown, evidence
 export) come verbatim from scripts/kaggle_cells/stokastisk_build5_cells.json. The only Kaggle Secret is ENIGMA_RUNTIME_TOKEN (efb1.*), issued
@@ -30,8 +36,12 @@ EVIDENCE = (ROOT / "scripts" / "kaggle_cells" / "evidence.py").read_text().rstri
 _spec = importlib.util.spec_from_file_location("nb03_firebase", ROOT / "scripts" / "kaggle_cells" / "nb03_firebase.py")
 NB03 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(NB03)                                                      # notebook 03 cells (2026-12-01 live-connector redesign)
+_spec4 = importlib.util.spec_from_file_location("nb04_gemma", ROOT / "scripts" / "kaggle_cells" / "nb04_gemma.py")
+NB04 = importlib.util.module_from_spec(_spec4)
+_spec4.loader.exec_module(NB04)
 N1, N2, N3 = ("01_enigma_kaggle_platform_firebase_diagnostics", "02_stokastisk_build5_kaggle_t4_validation", "03_enigma_stokastisk_build5_firebase_integration")
-NAMES = (N1, N2, N3)
+N4 = "04_enigma_stokastisk_build5_gemma3_1b_parallel_firebase"
+NAMES = (N1, N2, N3, N4)
 
 
 def md(text: str) -> dict:
@@ -320,6 +330,64 @@ def nb_03() -> list[dict]:
     ]
 
 
+def _adapt(text: str, replacements: list[tuple[str, str]]) -> str:
+    """Reuse a notebook-03 cell in notebook 04; every replacement must apply, so a change in notebook 03 cannot be silently half-adapted."""
+    for old, new in replacements:
+        assert old in text, f"notebook 03 cell changed: {old!r} not found"
+        text = text.replace(old, new)
+    assert not re.search(r"\b03-\d|notebook 03|nb03", text), "a notebook-03 reference survived the adaptation"
+    return text
+
+
+def nb_04() -> list[dict]:
+    gate = _adapt(NB03.GATE, [("# 03-1.", "# 04-1."), ("notebook 03 needs", "notebook 04 needs"), ("nb03_begin", "nb04_begin")])
+    status = _adapt(NB03.LIVE_STATUS, [("# 03-7b.", "# 04-13.")])
+    live_status = ('if LIVE_MODE == "NONE":\n    print("LIVE_MODE = NONE: no Playground session")\nelse:\n'
+                   + "".join("    " + line if line.strip() else line for line in status.strip("\n").splitlines(keepends=True)))
+    environment = CELLS["environment"].replace('require("remote_ready")', 'require("runtime_identity", "runtime_scope", "runtime_query", "diag_endpoint")')
+    return [
+        md(NB04.INTRO),
+        code(prelude(N4, "gpu", "firebase", False)),
+        code(NB04.CONFIG),
+        code(CELLS["gpu_helpers"]),
+        code(TRANSPORT),
+        code(NB03.RECORD),
+        md("## 04-1. Firebase readiness (before any GPU work)"),
+        code(gate),
+        md("## 04-2. Environment and GPU topology"),
+        code(environment),
+        code(NB04.TOPOLOGY),
+        md("## 04-3. Verify and install the immutable build-5 wheel"),
+        code(CELLS["install_wheel"]),
+        md("## 04-4. Gemma 3 1B IT: gated download, pinned revision, provenance"),
+        code(NB04.MODEL),
+        md("## 04-5. Architecture, precision and backend checks"),
+        code(NB04.COMPAT),
+        md("## 04-6. Distributed preflight (NCCL)"),
+        code(NB04.NCCL),
+        code(NB04.NCCL_GATE),
+        md("## 04-7. Mode procedure and the TP=1 baseline"),
+        code(NB04.MODE_FUNCTIONS),
+        code(NB04.RUN_TP1),
+        md("## 04-8. TP=2, PP=1"),
+        code(NB04.RUN_TP2),
+        md("## 04-9. TP=1, PP=2 (experimental)"),
+        code(NB04.RUN_PP2),
+        md("## 04-10. TP=2 with PP=2: capability gate only"),
+        code(NB04.COMBINED),
+        md("## 04-11. Comparison of the modes measured in this session"),
+        code(NB04.COMPARE),
+        md("## 04-12. Live Playground: start one mode with the connector"),
+        code(NB04.LIVE),
+        md("## 04-13. Job acceptance window and status (re-run freely)"),
+        code(live_status),
+        md("## 04-14. Safe shutdown (connector first, then the server)"),
+        code(NB04.SHUTDOWN),
+        md("## 04-15. Verdict matrix and evidence ZIP (run even after a failure)"),
+        code(NB04.OVERALL),
+    ]
+
+
 def notebook(cells: list[dict]) -> dict:
     return {"cells": cells, "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
                                          "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 5}
@@ -327,16 +395,18 @@ def notebook(cells: list[dict]) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--rev", required=True, help="40-hex enigma commit with the Firebase connector (pushed to GitHub)")
+    ap.add_argument("--rev", required=True, help="40-hex enigma commit pinned by notebooks 01-03 (pushed to GitHub)")
+    ap.add_argument("--nb04-rev", required=True, help="40-hex enigma commit pinned by notebook 04 (pushed to GitHub)")
     a = ap.parse_args()
-    if not re.fullmatch(r"[0-9a-f]{40}", a.rev):
-        raise SystemExit("--rev must be a full 40-hex commit")
+    if not all(re.fullmatch(r"[0-9a-f]{40}", r) for r in (a.rev, a.nb04_rev)):
+        raise SystemExit("--rev and --nb04-rev must be full 40-hex commits")
     OUT.mkdir(parents=True, exist_ok=True)
-    for name, build in ((N1, nb_01), (N2, nb_02), (N3, nb_03)):
+    for name, build in ((N1, nb_01), (N2, nb_02), (N3, nb_03), (N4, nb_04)):
+        rev = a.nb04_rev if name == N4 else a.rev
         cells = build()
         for c in cells:
             if c["cell_type"] == "code":
-                c["source"] = "".join(c["source"]).replace("__CONNECTOR_FETCH__", CONNECTOR_FETCH).replace("__REV__", a.rev).splitlines(keepends=True)
+                c["source"] = "".join(c["source"]).replace("__CONNECTOR_FETCH__", CONNECTOR_FETCH).replace("__REV__", rev).splitlines(keepends=True)
         (OUT / f"{name}.ipynb").write_text(json.dumps(notebook(cells), indent=1, ensure_ascii=False) + "\n")
         print("wrote", OUT / f"{name}.ipynb")
     return 0

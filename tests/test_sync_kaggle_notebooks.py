@@ -14,9 +14,9 @@ spec.loader.exec_module(sync)
 
 def test_creates_then_reports_unchanged(tmp_path):
     rows = sync.sync(tmp_path)
-    assert [r["action"] for r in rows] == ["created"] * 3
+    assert [r["action"] for r in rows] == ["created"] * len(sync.NAMES)
     assert all(Path(r["path"]).is_file() and sync.sha256(Path(r["path"])) == r["sha256"] for r in rows)
-    assert [r["action"] for r in sync.sync(tmp_path)] == ["unchanged"] * 3
+    assert [r["action"] for r in sync.sync(tmp_path)] == ["unchanged"] * len(sync.NAMES)
 
 
 def test_a_differing_destination_file_is_backed_up_before_it_is_replaced(tmp_path):
