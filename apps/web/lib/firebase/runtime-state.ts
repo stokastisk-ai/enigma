@@ -51,3 +51,39 @@ export function pickRuntime<T extends Pickable>(runtimes: readonly T[], persiste
 
 /** First 8 characters of a document id, for display next to (non-unique) names. */
 export const shortId = (id: string | null | undefined) => (id ? id.slice(0, 8) : "—");
+
+/**
+ * Freshness of an observation, judged against the cadence that produces it (not against the browser's poll interval).
+ * Samples: the connector samples every second but publishes one batch every 30 s (Spark write budget), so the newest sample a healthy runtime
+ * can show is up to ~30 s old plus upload and poll delay. Heartbeats: every 60 s, so they use the runtime-status thresholds above.
+ * "skew": the timestamp lies well in the future, i.e. the runtime's and this browser's clocks disagree and no age can be trusted.
+ */
+export const SAMPLE_LIVE_S = 45;
+export const SAMPLE_STALE_S = 120;
+export const SKEW_S = 30;
+export type FreshnessKind = "none" | "live" | "stale" | "old" | "skew";
+export function freshnessKind(ageS: number | null | undefined, source: "sample" | "heartbeat" = "sample"): FreshnessKind {
+  if (ageS == null) return "none";
+  if (ageS < -SKEW_S) return "skew";
+  const [live, stale] = source === "heartbeat" ? [ONLINE_S, STALE_S] : [SAMPLE_LIVE_S, SAMPLE_STALE_S];
+  return ageS <= live ? "live" : ageS <= stale ? "stale" : "old";
+}
+
+/**
+ * A run still marked "active" that no connector can be writing to. Display only: nothing is changed in Firestore (a connector that is killed
+ * cannot close its run; the next registration of that runtime marks it "aborted"). Unknown runtimes are left unlabelled.
+ */
+export function staleRunReason(run: { id: string; runtime_id: string; status: string },
+  runtimes: readonly { id: string; status: RuntimeStatus; active_run_id: string | null }[]): string | null {
+  if (run.status !== "active") return null;
+  const rt = runtimes.find((r) => r.id === run.runtime_id);
+  if (!rt) return null;
+  if (rt.active_run_id !== run.id) return "superseded by a later session";
+  return rt.status === "offline" || rt.status === "never_connected" ? "runtime offline, run never closed" : null;
+}
+
+/** Physical GPU indices the connector declared for the model server; null when it declared none (detected devices are not assumed to be used). */
+export function assignedGpus(capabilities: Record<string, unknown> | null | undefined): number[] | null {
+  const a = (capabilities?.parallelism as { assigned_gpus?: unknown } | undefined)?.assigned_gpus;
+  return Array.isArray(a) && a.length > 0 && a.every((x) => Number.isInteger(x) && (x as number) >= 0) ? (a as number[]) : null;
+}

@@ -5,6 +5,7 @@ import { ChartCard, TimeSeries, VramBars, gpuSeries, mergeGpu } from "@/componen
 import { useConsole } from "@/components/enigma/console-context";
 import { EmptyState, ErrorState, Freshness, ProvenanceBadge, StaleBanner, fmt } from "@/components/enigma/status";
 import { useGpuMetrics } from "@/components/enigma/use-metrics";
+import { assignedGpus } from "@/lib/firebase/runtime-state";
 import type { GpuPoint } from "@/lib/types";
 
 const PANELS: { field: keyof GpuPoint; title: string; unit: string; domain?: [number, number]; area?: boolean; conv?: (v: number) => number }[] = [
@@ -24,12 +25,13 @@ export default function Gpus() {
   const latest = Object.entries(g.data?.latest ?? {}).sort(([a], [b]) => Number(a) - Number(b));
   const inv = c.runtime.capabilities.gpus ?? [];
   const series = g.data?.series;
+  const used = assignedGpus(c.runtime.capabilities);
   const scaled = (field: keyof GpuPoint, conv?: (v: number) => number) =>
     mergeGpu(series, field).map((r) => (conv ? Object.fromEntries(Object.entries(r).map(([k, v]) => [k, k === "ts" || v == null ? v : conv(v as number)])) as typeof r : r));
   return (
     <div className="flex flex-col gap-4">
       <StaleBanner updatedAt={g.updatedAt} error={g.error} />
-      <div className="flex flex-wrap items-center gap-2"><h1 className="text-lg font-semibold">GPUs</h1><ProvenanceBadge p={g.data?.provenance} />{g.data?.truncated ? <span className="text-xs text-warn">Showing the first 20,000 samples of this range.</span> : null}</div>
+      <div className="flex flex-wrap items-center gap-2"><h1 className="text-lg font-semibold">GPUs</h1>{c.runtime.served_model ? <span className="min-w-0 break-all text-sm text-muted-foreground">{c.runtime.served_model}{c.runtime.tp ? ` · TP${c.runtime.tp}/PP${c.runtime.pp}` : ""}</span> : null}<ProvenanceBadge p={g.data?.provenance} />{g.data?.truncated ? <span className="text-xs text-warn">Showing the first 20,000 samples of this range.</span> : null}</div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" data-testid="gpu-cards">
         {latest.length === 0 ? <div className="sm:col-span-full"><EmptyState title="No GPU samples in this range">The connector has not uploaded GPU telemetry yet, or the range is older than the last upload.</EmptyState></div> : null}
         {latest.map(([idx, l]) => (
@@ -58,8 +60,8 @@ export default function Gpus() {
         <CardHeader><CardTitle>Device inventory</CardTitle></CardHeader>
         <CardContent>
           {inv.length === 0 ? <p className="text-sm text-muted-foreground">The runtime has not reported a device inventory.</p> : (
-            <Table><TableHeader><TableRow><TableHead>Index</TableHead><TableHead>Name</TableHead><TableHead>UUID</TableHead><TableHead>VRAM</TableHead></TableRow></TableHeader>
-              <TableBody>{inv.map((d) => <TableRow key={d.index}><TableCell>{d.index}</TableCell><TableCell>{d.name ?? "N/A"}</TableCell><TableCell className="font-mono text-xs">{d.uuid ?? "N/A"}</TableCell><TableCell>{fmt.mib(d.memory_total_mib)}</TableCell></TableRow>)}</TableBody></Table>
+            <Table><TableHeader><TableRow><TableHead>Index</TableHead><TableHead>Name</TableHead><TableHead>UUID</TableHead><TableHead>VRAM</TableHead><TableHead>Model server</TableHead></TableRow></TableHeader>
+              <TableBody>{inv.map((d) => <TableRow key={d.index}><TableCell>{d.index}</TableCell><TableCell>{d.name ?? "N/A"}</TableCell><TableCell className="font-mono text-xs">{d.uuid ?? "N/A"}</TableCell><TableCell>{fmt.mib(d.memory_total_mib)}</TableCell><TableCell>{used ? (used.includes(d.index) ? `assigned (rank ${used.indexOf(d.index)})` : "not assigned") : "not declared"}</TableCell></TableRow>)}</TableBody></Table>
           )}
           <p className="mt-2 text-xs text-muted-foreground">Sampled with NVML (nvidia-ml-py). Counters a device does not support are shown as N/A.</p>
         </CardContent>
