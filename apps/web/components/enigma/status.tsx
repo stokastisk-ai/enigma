@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import type { Provenance, RuntimeStatus } from "@/lib/types";
 import type { ApiFailure } from "@/lib/api";
 import { categoryOf } from "@/lib/errors";
+import { freshnessKind } from "@/lib/firebase/runtime-state";
 
 const RT: Record<RuntimeStatus, { label: string; cls: string; Icon: typeof CheckCircle2 }> = {
   online: { label: "Online", cls: "border-ok/40 text-ok", Icon: CheckCircle2 },
@@ -42,10 +43,13 @@ export function fmtAge(s: number | null | undefined): string {
   return `${(s / 3600).toFixed(1)}h ago`;
 }
 
-export function Freshness({ ageS, className }: { ageS: number | null | undefined; className?: string }) {
-  const kind = ageS == null ? "none" : ageS <= 15 ? "live" : ageS <= 90 ? "stale" : "old";
-  const text = kind === "none" ? "no samples" : kind === "live" ? `live · ${fmtAge(ageS)}` : `${kind} · ${fmtAge(ageS)}`;
-  return <span className={cn("tabular text-xs", kind === "live" ? "text-ok" : kind === "stale" ? "text-warn" : "text-muted-foreground", className)} data-testid="freshness" data-kind={kind}>{text}</span>;
+export function Freshness({ ageS, source = "sample", className }: { ageS: number | null | undefined; source?: "sample" | "heartbeat"; className?: string }) {
+  const kind = freshnessKind(ageS, source);
+  const what = source === "heartbeat" ? "heartbeat" : "sample";
+  const age = fmtAge(ageS == null ? ageS : Math.max(0, ageS));
+  const text = kind === "none" ? `no ${what}s` : kind === "skew" ? "clock mismatch between runtime and browser" : `${what} ${kind} · ${age}`;
+  const title = source === "heartbeat" ? "Heartbeats are sent every 60 s." : "Samples are published in one batch every 30 s.";
+  return <span title={title} className={cn("tabular text-xs", kind === "live" ? "text-ok" : kind === "stale" || kind === "skew" ? "text-warn" : "text-muted-foreground", className)} data-testid="freshness" data-kind={kind}>{text}</span>;
 }
 
 /** Bounded error card: a short categorised message, optional index link, and collapsible sanitised details. Never overflows horizontally. */

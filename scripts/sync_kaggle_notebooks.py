@@ -1,4 +1,4 @@
-"""Copy the generated Kaggle notebooks (01, 02, 03; build 5 only) (docs/kaggle/diagnostics/) into the directory you run Kaggle notebooks from.
+"""Copy the generated Kaggle notebooks (01-04; build 5 only) (docs/kaggle/diagnostics/) into the directory you run Kaggle notebooks from.
 
     python3.13 scripts/sync_kaggle_notebooks.py --dest /path/to/notebooks
     ENIGMA_KAGGLE_NOTEBOOK_DIR=/path/to/notebooks python3.13 scripts/sync_kaggle_notebooks.py
@@ -20,7 +20,8 @@ import time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "docs" / "kaggle" / "diagnostics"
-NAMES = ("01_enigma_kaggle_platform_firebase_diagnostics", "02_stokastisk_build5_kaggle_t4_validation", "03_enigma_stokastisk_build5_firebase_integration")
+NAMES = ("01_enigma_kaggle_platform_firebase_diagnostics", "02_stokastisk_build5_kaggle_t4_validation", "03_enigma_stokastisk_build5_firebase_integration",
+         "04_enigma_stokastisk_build5_gemma3_1b_parallel_firebase")
 _KEY = re.compile(r"efb1\.[A-Za-z0-9_-]{16,}|(?:enig_rt|edx)_[a-z0-9]{8}_[A-Za-z0-9_-]{10,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")     # runtime key, diagnostic key, AWS key id
 
 

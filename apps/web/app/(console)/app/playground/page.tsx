@@ -14,7 +14,7 @@ import { useChat } from "@/hooks/use-chat";
 import { usePoll } from "@/hooks/use-poll";
 import { api, ApiFailure } from "@/lib/api";
 import type { Conversation, Measured } from "@/lib/types";
-import { shortId } from "@/lib/firebase/runtime-state";
+import { assignedGpus, shortId } from "@/lib/firebase/runtime-state";
 
 const FRIENDLY: Record<string, string> = {
   runtime_offline: "The runtime is offline, so the prompt was not sent. Start the connector in your GPU notebook and try again.",
@@ -137,11 +137,14 @@ export default function Playground() {
             <span className="text-muted-foreground">End-to-end</span><span data-testid="diag-e2e">{fmt.ms(lastMeasured?.e2e_ms)}</span>
             <span className="text-muted-foreground">Stream chunks</span><span>{lastMeasured?.stream_chunks ?? "N/A"}</span>
             <span className="text-muted-foreground">Chunks / s</span><span>{fmt.num(lastMeasured?.chunks_per_s)}</span>
-            <span className="text-muted-foreground">Output tokens</span><span title="The streaming API does not report token counts; chunks are not claimed to be tokens.">{lastMeasured?.completion_tokens ?? "not reported"}</span>
+            <span className="text-muted-foreground">Prompt tokens</span><span data-testid="diag-prompt-tokens">{lastMeasured?.prompt_tokens ?? "not reported"}</span>
+            <span className="text-muted-foreground">Output tokens</span><span data-testid="diag-output-tokens" title="Reported by the model server for this request; never estimated from stream chunks.">{lastMeasured?.completion_tokens ?? "not reported"}</span>
+            <span className="text-muted-foreground">Total tokens</span><span>{lastMeasured?.total_tokens ?? "not reported"}</span>
             <span className="text-muted-foreground">Model</span><span className="break-all">{lastMeasured?.model ?? rt?.served_model ?? "N/A"}</span>
             <span className="text-muted-foreground">TP / PP</span><span>{lastMeasured?.tp ?? rt?.tp ?? "N/A"} / {lastMeasured?.pp ?? rt?.pp ?? "N/A"}</span>
             <span className="text-muted-foreground">Context</span><span>{lastMeasured?.max_model_len ?? rt?.max_model_len ?? "N/A"}</span>
-            <span className="text-muted-foreground">GPUs</span><span>{rt?.capabilities.gpus?.map((g) => g.index).join(", ") || "N/A"}</span>
+            <span className="text-muted-foreground">GPUs assigned</span><span>{(lastMeasured?.gpus ?? assignedGpus(rt?.capabilities))?.join(", ") ?? "not declared"}</span>
+            <span className="text-muted-foreground">GPUs detected</span><span>{rt?.capabilities.gpus?.map((g) => g.index).join(", ") || "N/A"}</span>
           </CardContent>
         </Card>
       </aside>

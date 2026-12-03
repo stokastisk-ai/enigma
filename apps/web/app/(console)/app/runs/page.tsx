@@ -7,6 +7,7 @@ import { ChartCard, CompareBars, S1, S2 } from "@/components/enigma/charts";
 import { useConsole } from "@/components/enigma/console-context";
 import { EmptyState, ErrorState, MockBadge, ProvenanceBadge, Spinner, fmt } from "@/components/enigma/status";
 import { api } from "@/lib/api";
+import { staleRunReason } from "@/lib/firebase/runtime-state";
 import { usePoll } from "@/hooks/use-poll";
 import type { Run, RunSummary } from "@/lib/types";
 
@@ -42,7 +43,7 @@ export default function Runs() {
         <Table data-testid="runs-table"><TableHeader><TableRow><TableHead className="w-8"><span className="sr-only">Compare</span></TableHead>{head("started_at", "Started")}{head("model", "Model")}<TableHead>TP / PP</TableHead>{head("status", "Status")}<TableHead>Source</TableHead></TableRow></TableHeader>
           <TableBody>{rows.map((r) => (
             <TableRow key={r.id}><TableCell><input type="checkbox" aria-label={`Compare run started ${r.started_at}`} checked={sel.includes(r.id)} onChange={() => toggle(r.id)} disabled={!sel.includes(r.id) && sel.length >= 4} /></TableCell>
-              <TableCell className="tabular text-xs">{new Date(r.started_at).toLocaleString([], { timeZone: c.utc ? "UTC" : undefined })}</TableCell><TableCell className="break-all text-xs">{r.model ?? "—"}</TableCell><TableCell className="tabular text-xs">{r.tp ?? "?"} / {r.pp ?? "?"}</TableCell><TableCell className="text-xs">{r.status}</TableCell><TableCell>{r.is_mock ? <MockBadge /> : <span className="text-xs text-ok">Measured</span>}</TableCell></TableRow>
+              <TableCell className="tabular text-xs">{new Date(r.started_at).toLocaleString([], { timeZone: c.utc ? "UTC" : undefined })}</TableCell><TableCell className="break-all text-xs">{r.model ?? "—"}</TableCell><TableCell className="tabular text-xs">{r.tp ?? "?"} / {r.pp ?? "?"}</TableCell><TableCell className="text-xs">{r.status}{staleRunReason(r, c.runtimes) ? <span className="block text-warn" data-testid="stale-run">{staleRunReason(r, c.runtimes)}</span> : null}</TableCell><TableCell>{r.is_mock ? <MockBadge /> : <span className="text-xs text-ok">Measured</span>}</TableCell></TableRow>
           ))}</TableBody></Table>
       )}
       {sel.length ? (

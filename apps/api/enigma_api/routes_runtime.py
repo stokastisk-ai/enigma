@@ -44,7 +44,8 @@ def register(body: RegisterRequest, request: Request, ident: RuntimeIdentity = D
         # a real-GPU credential must never carry mock data and vice versa: keeps example data distinguishable from measurements
         raise ApiError(409, "mock_mismatch", "this credential was issued for a " + ("mock" if ident.is_mock else "real") + " runtime")
     run_id = st.store.register_runtime(ident.runtime_id, {"served_model": body.served_model, "tp": body.tp, "pp": body.pp, "max_model_len": body.max_model_len,
-                                                          "gpus": [g.model_dump() for g in body.gpus], "sdk": body.sdk.model_dump(), "capabilities": body.capabilities})
+                                                          "gpus": [g.model_dump() for g in body.gpus], "sdk": body.sdk.model_dump(),
+                                                          "capabilities": {**body.capabilities, **({"parallelism": body.parallelism.model_dump(exclude_none=True)} if body.parallelism else {})}})
     st.store.audit(ident.workspace_id, f"runtime:{ident.runtime_id}", "runtime.register", "runtime", ident.runtime_id,
                    {"is_mock": ident.is_mock, "connector_version": body.connector_version})
     return RegisterResponse(runtime_id=ident.runtime_id, run_id=run_id)

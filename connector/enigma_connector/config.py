@@ -48,6 +48,7 @@ class Config:
     mode: str = "stokastisk"                             # stokastisk | mock
     tp: int = 1
     pp: int = 1
+    assigned_gpus: tuple[int, ...] = ()                  # physical GPU indices the server was started on (rank order); () = not declared
     max_model_len: int | None = 2048
     # cadence / limits (skills.md: 1 s GPU sampling, 5 s upload)
     gpu_interval_s: float = 1.0
@@ -88,6 +89,14 @@ class Config:
             raise ConfigError("ENIGMA_RUNTIME_TOKEN is missing or malformed (expected efb1.<...> for Firebase, or enig_rt_<8>_<43> for the local FastAPI)")
         for attr, lo, hi, lo_ok in INTERVAL_LIMITS:                                     # finite, positive (or explicitly allowed zero), bounded
             setattr(self, attr, finite_number(attr, getattr(self, attr), minimum=lo, maximum=hi, allow_minimum=lo_ok))
+        for name in ("tp", "pp"):
+            v = getattr(self, name)
+            if type(v) is not int or not 1 <= v <= 8:
+                raise ConfigError(f"{name} must be an integer from 1 to 8, got {v!r}")
+        gpus = tuple(self.assigned_gpus)
+        if gpus and (any(type(g) is not int or not 0 <= g < 64 for g in gpus) or len(set(gpus)) != len(gpus) or len(gpus) != self.tp * self.pp):
+            raise ConfigError(f"assigned_gpus must list {self.tp * self.pp} distinct GPU indices (tp={self.tp} x pp={self.pp}), got {gpus}")
+        self.assigned_gpus = gpus
         if self.mode not in ("stokastisk", "mock"):
             raise ConfigError("mode must be 'stokastisk' or 'mock'")
         lv = urlparse(self.vllm_url)

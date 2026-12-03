@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pickRuntime, runtimeStatus, shortId, toDate } from "./runtime-state.ts";
+import { assignedGpus, freshnessKind, pickRuntime, runtimeStatus, shortId, staleRunReason, toDate } from "./runtime-state.ts";
 import { classifyFirestoreError, categoryOf } from "../errors.ts";
 
 const NOW = Date.parse("2026-11-30T20:20:00Z");
@@ -60,4 +60,29 @@ test("other categories and secret scrubbing", () => {
   assert.equal(categoryOf("runtime_offline", {}), "runtime_offline");
   assert.equal(categoryOf("runtime_not_found", undefined), "runtime_not_found");
   assert.equal(categoryOf("x", { category: "missing_index" }), "missing_index");
+});
+
+test("sample freshness follows the 30 s publish cadence; heartbeats follow the 60 s heartbeat cadence", () => {
+  assert.equal(freshnessKind(null), "none");
+  for (const age of [0, 17, 39, 45]) assert.equal(freshnessKind(age), "live");           // ages a healthy Firebase runtime really shows
+  assert.equal(freshnessKind(46), "stale"); assert.equal(freshnessKind(120), "stale"); assert.equal(freshnessKind(121), "old");
+  assert.equal(freshnessKind(100, "heartbeat"), "live"); assert.equal(freshnessKind(151, "heartbeat"), "stale"); assert.equal(freshnessKind(601, "heartbeat"), "old");
+  assert.equal(freshnessKind(-5), "live"); assert.equal(freshnessKind(-31), "skew");
+});
+
+test("an active run nobody can be writing is labelled; a live or unknown one is not", () => {
+  const rt = (status: "online" | "offline", active: string | null) => [{ id: "a", status, active_run_id: active }];
+  const run = { id: "r1", runtime_id: "a", status: "active" };
+  assert.equal(staleRunReason(run, rt("online", "r1")), null);
+  assert.equal(staleRunReason(run, rt("offline", "r1")), "runtime offline, run never closed");
+  assert.equal(staleRunReason(run, rt("online", "r2")), "superseded by a later session");
+  assert.equal(staleRunReason(run, []), null);
+  assert.equal(staleRunReason({ ...run, status: "ended" }, rt("offline", null)), null);
+});
+
+test("assigned GPUs are only what the connector declared", () => {
+  assert.deepEqual(assignedGpus({ gpus: [{ index: 0 }, { index: 1 }], parallelism: { assigned_gpus: [0] } }), [0]);
+  assert.equal(assignedGpus({ gpus: [{ index: 0 }] }), null);
+  assert.equal(assignedGpus({ parallelism: { assigned_gpus: ["0"] } }), null);
+  assert.equal(assignedGpus(undefined), null);
 });

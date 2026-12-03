@@ -1,3 +1,16 @@
+# Test report — token usage, TP/PP metadata and Notebook 04 (2026-12-03)
+
+Local: `/usr/local/bin/python3.13` (3.13.15), Node 24.22.2; no virtual environment or container; no local GPU use.
+
+| Suite | Result |
+|---|---|
+| Python (`pytest --ignore=tests/firebase_emulator`) | **532 passed, 4 skipped** |
+| Connector + notebook cells ↔ Auth/Firestore emulators | **24/24** |
+| Security Rules (emulator; rules unchanged) | **37/37** |
+| Web | typecheck ✔ · lint ✔ · unit **24/24** · browser (emulators) **18/18** · static export ✔ |
+| Notebook 03 on real Kaggle 2×T4, connector `4e2d3a06`, run by the owner 2026-12-02 | server, local inference, connector, registration, heartbeat, telemetry, shutdown **PASS**; browser-to-GPU Playground job **PASS for one job** (read back from Firestore); two-job acceptance **PARTIAL (1/2)**; overall **INCONCLUSIVE** |
+| Notebook 04 | CPU dry run of its orchestration cells against fakes only. **Gemma access, TP1, TP2, PP2, serving and Playground on Kaggle: NOT_TESTED** |
+
 # Test report — Playground acceptance window (2026-12-02)
 
 Local: Ubuntu 24.04, `/usr/local/bin/python3.13` (3.13.15), Node 24.22.2, OpenJDK 21; no virtual environment or container.

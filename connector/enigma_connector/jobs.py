@@ -17,6 +17,7 @@ from typing import Any, Callable, Iterator, Protocol
 
 from .config import Config
 from .http import ApiClient, ApiError, AuthError, Transient
+from .sse import USAGE_SOURCE, TokenUsage, alternating_turns, stream_chat_with_usage
 
 log = logging.getLogger("enigma.jobs")
 MAX_EVENTS_PER_REQUEST = 64
@@ -25,21 +26,23 @@ COMPLETE_RETRY_DELAYS_S = (0.5, 1.0, 2.0, 4.0)       # /complete is idempotent (
 
 
 class StreamingLlm(Protocol):
-    def stream(self, messages: list[dict], *, max_tokens: int, temperature: float, model: str | None) -> Iterator[str]: ...
+    """Yields content deltas (``str``) and optionally one final :class:`TokenUsage` reported by the server."""
+
+    def stream(self, messages: list[dict], *, max_tokens: int, temperature: float, model: str | None) -> Iterator[str | TokenUsage]: ...
 
 
 class StokastiskLlm:
-    """Uses the SDK's public ``stokastisk.serving.stream_chat`` against the LOCAL server started by ``ServerProcess``."""
+    """Streams from the LOCAL server started by the SDK's ``stokastisk.serving.ServerProcess``, asking vLLM for its per-request token usage."""
 
     def __init__(self, base_url: str, served_model: str, read_timeout: float = 60.0):
         try:
-            from stokastisk import serving
+            import stokastisk  # noqa: F401 - real mode runs only where the pinned SDK (which owns the server) is installed
         except ImportError as e:
             raise RuntimeError("stokastisk is not installed in this environment; run this mode on the GPU host after installing the pinned wheel") from e
-        self._serving, self.base_url, self.model, self.timeout = serving, base_url, served_model, read_timeout
+        self.base_url, self.model, self.timeout = base_url, served_model, read_timeout
 
     def stream(self, messages, *, max_tokens, temperature, model):
-        return self._serving.stream_chat(self.base_url, model or self.model, messages, max_tokens=max_tokens, temperature=temperature, timeout=self.timeout)
+        return stream_chat_with_usage(self.base_url, model or self.model, alternating_turns(messages), max_tokens=max_tokens, temperature=temperature, timeout=self.timeout)
 
 
 def classify_error(e: BaseException) -> tuple[str, str, bool]:
@@ -109,7 +112,7 @@ class JobExecutor:
                     for delta in gen:
                         if stop.is_set():
                             break
-                        q.put(("delta", delta, self.mono()))
+                        q.put(("usage" if isinstance(delta, TokenUsage) else "delta", delta, self.mono()))
                 finally:
                     close = getattr(gen, "close", None)
                     if close:
@@ -123,6 +126,7 @@ class JobExecutor:
         th.start()
         pending: list[str] = []
         chunks = 0
+        usage: TokenUsage | None = None
         t_first: float | None = None
         last_flush = last_send = t_start
         first_flushed = False
@@ -169,6 +173,8 @@ class JobExecutor:
                     parts.append(val)
                     pending.append(val)
                     chunks += 1
+                elif kind == "usage":
+                    usage = val
                 elif kind == "error":
                     failure = val
                     done = True
@@ -209,6 +215,11 @@ class JobExecutor:
                                       "is_mock": self.is_mock}
             if t_first is not None and chunks > 1 and t_end > t_first:
                 result["chunks_per_s"] = (chunks - 1) / (t_end - t_first)
+            if usage is not None:                       # server-reported for THIS request; absent stays "not reported"
+                result.update(prompt_tokens=usage.prompt_tokens, completion_tokens=usage.completion_tokens, total_tokens=usage.total_tokens,
+                              token_usage_source=USAGE_SOURCE)
+            if self.cfg.assigned_gpus:
+                result["gpus"] = list(self.cfg.assigned_gpus)
             result = {k: v for k, v in result.items() if v is not None}
             done_body = {"final_seq": seq - 1, "text_sha256": hashlib.sha256(text.encode()).hexdigest(), "result": result}
             for delay in (*COMPLETE_RETRY_DELAYS_S, None):

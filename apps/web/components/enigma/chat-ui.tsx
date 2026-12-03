@@ -80,7 +80,7 @@ export function MeasuredLine({ m }: { m: Measured | undefined }) {
   return (
     <span className="tabular flex flex-wrap items-center gap-x-3 gap-y-1" data-testid="measured-line">
       {m.is_mock ? <MockBadge /> : null}
-      <span>TTFT {fmt.ms(m.ttft_ms)}</span><span>total {fmt.ms(m.e2e_ms)}</span><span>{m.stream_chunks ?? "N/A"} chunks</span>
+      <span>TTFT {fmt.ms(m.ttft_ms)}</span><span>total {fmt.ms(m.e2e_ms)}</span><span>{m.stream_chunks ?? "N/A"} chunks</span>{m.completion_tokens != null ? <span>{m.completion_tokens} output tokens</span> : null}
       {m.chunks_per_s != null ? <span>{m.chunks_per_s.toFixed(1)} chunks/s</span> : null}
     </span>
   );

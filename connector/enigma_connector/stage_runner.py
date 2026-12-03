@@ -42,6 +42,12 @@ def smoke_evidence(ev: list[dict]) -> dict[str, Any]:
             "complete": all(got[k] >= n for k, n in SMOKE_NEEDS.items()) and not in_flight}
 
 
+def parallel_args(tp: int, pp: int = 1, assigned_gpus: tuple[int, ...] = ()) -> list[str]:
+    """Connector CLI flags describing the parallel layout of the server it attaches to."""
+    out = ["--tp", str(tp), "--pp", str(pp)]
+    return out + (["--assigned-gpus", ",".join(str(g) for g in assigned_gpus)] if assigned_gpus else [])
+
+
 # ------------------------------------------------------------------------------------------------ host evidence (read-only, any Linux)
 def _read(path: str) -> str | None:
     try:
@@ -202,7 +208,8 @@ def run_stage(stage: str, *, api_url: str = "", token_getter: Callable[[], str] 
               server: Any = None, mode: str = "stokastisk", extra_args: tuple[str, ...] = (), poll_s: float = 5.0, grace_s: float = 30.0,
               echo: Callable[..., None] = print, sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
               python_env: dict[str, str] | None = None, markers: MarkerLog | None = None,
-              stop_when: Callable[[list[dict]], bool] | None = None, min_duration: float = 0.0) -> dict[str, Any]:
+              stop_when: Callable[[list[dict]], bool] | None = None, min_duration: float = 0.0, pp: int = 1,
+              assigned_gpus: tuple[int, ...] = ()) -> dict[str, Any]:
     """``stop_when`` makes a stage EVENT-DRIVEN: once ``min_duration`` has passed and ``stop_when(events)`` is true the child is stopped
     gracefully (SIGTERM -> clean exit 0) instead of sleeping out ``duration``, which then only acts as the maximum. Stage "smoke" uses
     :func:`smoke_evidence` by default."""
@@ -240,7 +247,7 @@ def run_stage(stage: str, *, api_url: str = "", token_getter: Callable[[], str] 
         mk.mark("after_secret_retrieval", stage=stage, secret_present=bool(env["ENIGMA_RUNTIME_TOKEN"]))   # presence only: never the value or its length
     if model:
         env["ENIGMA_SERVED_MODEL"] = model
-    args = ["--stage", stage, "--duration", str(dur), "--mode", mode, "--tp", str(tp), "--max-model-len", str(max_model_len), *extra_args]
+    args = ["--stage", stage, "--duration", str(dur), "--mode", mode, *parallel_args(tp, pp, assigned_gpus), "--max-model-len", str(max_model_len), *extra_args]
     p = ConnectorProcess(args, env, out_dir)
     del env
     base = system_snapshot()

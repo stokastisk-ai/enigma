@@ -21,6 +21,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Ready
+         * @description Readiness (needs the database), distinct from the public liveness check /api/v1/health. Secret-protected so anonymous callers cannot probe
+         *     or load the database; a database failure is the standard 503 from the StoreUnavailable handler (no detail leaked).
+         */
+        get: operations["ready_api_v1_admin_ready_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/app/conversations/{conversation_id}/jobs": {
         parameters: {
             query?: never;
@@ -439,6 +460,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runtimes/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whoami
+         * @description Read-only identity of the presented runtime credential (no side effect): lets a runtime verify, BEFORE any expensive work, that its token
+         *     is accepted by the selected endpoint and whether it was issued for a real or a mock runtime. Returns only ids the token holder already owns.
+         */
+        get: operations["whoami_api_v1_runtimes_me_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runtimes/register": {
         parameters: {
             query?: never;
@@ -545,6 +587,8 @@ export interface components {
         };
         /** EventIn */
         EventIn: {
+            /** Chunk Count */
+            chunk_count?: number | null;
             /** Emitted At */
             emitted_at?: string | null;
             /** Event Seq */
@@ -821,10 +865,28 @@ export interface components {
             prompt_tokens?: number | null;
             /** Stream Chunks */
             stream_chunks?: number | null;
+            /** Token Usage Source */
+            token_usage_source?: string | null;
+            /** Total Tokens */
+            total_tokens?: number | null;
             /** Tp */
             tp?: number | null;
             /** Ttft Ms */
             ttft_ms?: number | null;
+        };
+        /**
+         * Parallelism
+         * @description Declared layout of the model server: ``assigned_gpus`` are the devices it runs on, as opposed to every device the runtime detects.
+         */
+        Parallelism: {
+            /** Assigned Gpus */
+            assigned_gpus?: number[] | null;
+            /** Pp */
+            pp: number;
+            /** Tp */
+            tp: number;
+            /** World Size */
+            world_size: number;
         };
         /** ProjectCreate */
         ProjectCreate: {
@@ -845,6 +907,7 @@ export interface components {
             is_mock: boolean;
             /** Max Model Len */
             max_model_len?: number | null;
+            parallelism?: components["schemas"]["Parallelism"] | null;
             /**
              * Pp
              * @default 1
@@ -1037,6 +1100,37 @@ export interface components {
 export type $defs = Record<string, never>;
 export interface operations {
     prune_api_v1_admin_prune_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ready_api_v1_admin_ready_get: {
         parameters: {
             query?: never;
             header?: {
@@ -2011,6 +2105,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobStatusRuntime"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    whoami_api_v1_runtimes_me_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

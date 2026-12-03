@@ -26,7 +26,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from .stage_runner import _count, _events, system_snapshot
+from .stage_runner import _count, _events, parallel_args, system_snapshot
 from .supervise import ConnectorProcess
 
 MAX_SESSION_S = 12 * 3600.0          # Kaggle GPU sessions end before this anyway; the connector never outlives the chosen window
@@ -85,9 +85,10 @@ def job_evidence(events: list[dict], *, require_gpu_counter: bool = True) -> lis
 class LiveConnector:
     def __init__(self, workdir: str | os.PathLike[str], *, token_getter: Callable[[], str], vllm_url: str, model: str, tp: int = 1,
                  max_model_len: int = 2048, extra_args: tuple[str, ...] = (), clock: Callable[[], float] = time.monotonic,
-                 sleep: Callable[[float], None] = time.sleep, mode: str = "stokastisk"):
+                 sleep: Callable[[float], None] = time.sleep, mode: str = "stokastisk", pp: int = 1, assigned_gpus: tuple[int, ...] = ()):
         self.root = Path(workdir)
         self._token_getter, self.vllm_url, self.model, self.tp, self.max_model_len = token_getter, vllm_url, model, tp, max_model_len
+        self.pp, self.assigned_gpus = pp, tuple(assigned_gpus)
         self.extra_args, self.clock, self.sleep, self.mode = tuple(extra_args), clock, sleep, mode        # "mock" exists only for emulator tests
         self._reset()
 
@@ -128,8 +129,8 @@ class LiveConnector:
         env["PYTHONPATH"] = os.pathsep.join(x for x in (pkg_parent, env.get("PYTHONPATH", "")) if x)
         env["ENIGMA_RUNTIME_TOKEN"] = token                                         # environment of the child only; never argv, never printed
         del token
-        args = ["--stage", "full", "--duration", str(self.session_s), "--mode", self.mode, "--tp", str(self.tp), "--max-model-len",
-                str(self.max_model_len), "--status-file", str(self.status_path), "--parent-pid", str(os.getpid()), *self.extra_args]
+        args = ["--stage", "full", "--duration", str(self.session_s), "--mode", self.mode, *parallel_args(self.tp, self.pp, self.assigned_gpus),
+                "--max-model-len", str(self.max_model_len), "--status-file", str(self.status_path), "--parent-pid", str(os.getpid()), *self.extra_args]
         self.proc = ConnectorProcess(args, env, self.dir)
         del env
         pid = self.proc.start()

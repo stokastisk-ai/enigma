@@ -11,6 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 D = ROOT / "docs" / "kaggle" / "diagnostics"
 N1, N2, N3 = "01_enigma_kaggle_platform_firebase_diagnostics", "02_stokastisk_build5_kaggle_t4_validation", "03_enigma_stokastisk_build5_firebase_integration"
+N4 = "04_enigma_stokastisk_build5_gemma3_1b_parallel_firebase"
 LEGACY = re.compile(r"\b(oci|railway|neon|dynamodb|cognito|lambda|caddy|ENIGMA_DIAG_KEY|edx_|enig_rt_[a-z0-9]{8}_[A-Za-z0-9])", re.I)
 
 
@@ -19,7 +20,7 @@ def cells(name):
     return nb, ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
 
 
-@pytest.mark.parametrize("name", [N1, N2, N3])
+@pytest.mark.parametrize("name", [N1, N2, N3, N4])
 def test_clean_parseable_no_outputs_no_secrets(name):
     nb, code = cells(name)
     assert nb["nbformat"] == 4

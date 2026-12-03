@@ -132,6 +132,19 @@
       "EventIn": {
         "additionalProperties": false,
         "properties": {
+          "chunk_count": {
+            "anyOf": [
+              {
+                "maximum": 100000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunk Count"
+          },
           "emitted_at": {
             "anyOf": [
               {
@@ -1001,6 +1014,31 @@
             ],
             "title": "Stream Chunks"
           },
+          "token_usage_source": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token Usage Source"
+          },
+          "total_tokens": {
+            "anyOf": [
+              {
+                "maximum": 1100000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Tokens"
+          },
           "tp": {
             "anyOf": [
               {
@@ -1029,6 +1067,52 @@
           }
         },
         "title": "Measured",
+        "type": "object"
+      },
+      "Parallelism": {
+        "additionalProperties": false,
+        "description": "Declared layout of the model server: ``assigned_gpus`` are the devices it runs on, as opposed to every device the runtime detects.",
+        "properties": {
+          "assigned_gpus": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned Gpus"
+          },
+          "pp": {
+            "maximum": 8.0,
+            "minimum": 1.0,
+            "title": "Pp",
+            "type": "integer"
+          },
+          "tp": {
+            "maximum": 8.0,
+            "minimum": 1.0,
+            "title": "Tp",
+            "type": "integer"
+          },
+          "world_size": {
+            "maximum": 64.0,
+            "minimum": 1.0,
+            "title": "World Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tp",
+          "pp",
+          "world_size"
+        ],
+        "title": "Parallelism",
         "type": "object"
       },
       "ProjectCreate": {
@@ -1087,6 +1171,16 @@
               }
             ],
             "title": "Max Model Len"
+          },
+          "parallelism": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Parallelism"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "pp": {
             "default": 1,
@@ -1656,6 +1750,54 @@
           }
         },
         "summary": "Prune",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/ready": {
+      "get": {
+        "description": "Readiness (needs the database), distinct from the public liveness check /api/v1/health. Secret-protected so anonymous callers cannot probe\nor load the database; a database failure is the standard 503 from the StoreUnavailable handler (no detail leaked).",
+        "operationId": "ready_api_v1_admin_ready_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Ready",
         "tags": [
           "admin"
         ]
@@ -3448,6 +3590,54 @@
           }
         },
         "summary": "Job Status",
+        "tags": [
+          "runtime"
+        ]
+      }
+    },
+    "/api/v1/runtimes/me": {
+      "get": {
+        "description": "Read-only identity of the presented runtime credential (no side effect): lets a runtime verify, BEFORE any expensive work, that its token\nis accepted by the selected endpoint and whether it was issued for a real or a mock runtime. Returns only ids the token holder already owns.",
+        "operationId": "whoami_api_v1_runtimes_me_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Whoami",
         "tags": [
           "runtime"
         ]
