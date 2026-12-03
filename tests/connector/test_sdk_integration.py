@@ -1,6 +1,7 @@
-"""Real ``stokastisk.serving.stream_chat`` (imported read-only from the frozen SDK source) against a FAKE OpenAI-compatible local server.
+"""The connector's real-mode LLM client (usage-aware loopback stream, SDK imported read-only from the frozen source) against a FAKE
+OpenAI-compatible local server.
 
-This proves the connector drives the SDK's public streaming API correctly. It does NOT prove anything about a GPU or real vLLM
+This proves the connector speaks the OpenAI streaming protocol correctly next to the pinned SDK. It does NOT prove anything about a GPU or real vLLM
 (see docs/TEST_REPORT.md: GPU acceptance is BLOCKED until an authorised Kaggle run)."""
 from __future__ import annotations
 
@@ -73,6 +74,8 @@ class FakeVllm:
                         if model == "slow":
                             time.sleep(0.02)
                     if model != "truncate":
+                        if (req.get("stream_options") or {}).get("include_usage") and model == "usage":
+                            self.wfile.write(b'data: {"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 6, "total_tokens": 15}}\n\n')
                         self.wfile.write(b"data: [DONE]\n\n")
                         self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError):
@@ -111,8 +114,17 @@ def test_real_stream_chat_end_to_end(sdk, tenant, api, cfg, fake):
     assert msgs[-1]["content"] == "Hello from fake vLLM."
     m = msgs[-1]["meta"]["measured"]
     assert m["stream_chunks"] == 5 and m["ttft_ms"] > 0 and "completion_tokens" not in m            # chunks are NOT claimed to be tokens
-    sent = fake.requests[0]                                                                          # what the SDK actually put on the wire
+    sent = fake.requests[0]                                                                          # what the connector actually put on the wire
+    assert sent["stream_options"] == {"include_usage": True}
     assert sent["stream"] is True and sent["max_tokens"] == 256 and sent["messages"][-1] == {"role": "user", "content": "what is a T4?"}
+
+
+def test_server_reported_usage_is_persisted_through_the_api(sdk, tenant, api, cfg, fake):
+    conv, job_id, ex, job = run_job(tenant, api, cfg, fake, "usage", sdk)
+    assert ex.run(job) == "succeeded"
+    m = httpx.get(f"{cfg.api_url}/api/v1/app/conversations/{conv}/messages", headers=tenant.h).json()["items"][-1]["meta"]["measured"]
+    assert (m["prompt_tokens"], m["completion_tokens"], m["total_tokens"], m["token_usage_source"]) == (9, 6, 15, "vllm_stream_usage")
+    assert m["stream_chunks"] == 5
 
 
 def test_truncated_sdk_stream_is_retryable(sdk, tenant, api, cfg, fake):

@@ -141,3 +141,18 @@ def test_heartbeat_failure_does_not_kill_connector(live, tenant, cfg, tmp_path):
         assert c.stats["heartbeats_failed"] == n and not c.stop_event.is_set()          # recovered by itself
     finally:
         c.stop()
+
+
+def test_registration_declares_assigned_gpus_separately_from_detected_ones(cfg, tmp_path):
+    from dataclasses import replace
+    sent = {}
+
+    class Api:
+        def post(self, path, body=None):
+            sent.update(body)
+            return {"run_id": "r", "runtime_id": "rt"}
+
+    make(replace(cfg, tp=1, pp=1, assigned_gpus=(0,)).validate(), Api(), tmp_path).register()
+    assert len(sent["gpus"]) == 2 and sent["parallelism"] == {"tp": 1, "pp": 1, "world_size": 1, "assigned_gpus": [0]}
+    make(cfg, Api(), tmp_path).register()
+    assert "assigned_gpus" not in sent["parallelism"]                              # never guessed

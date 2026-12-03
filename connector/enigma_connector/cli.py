@@ -175,7 +175,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="enigma_connector")
     ap.add_argument("--mode", choices=["mock", "stokastisk"], default=None)
     ap.add_argument("--model", default=None, help="served model name (stokastisk mode)")
-    ap.add_argument("--tp", type=int, default=1)
+    ap.add_argument("--tp", type=int, default=1, help="tensor-parallel size of the server this connector attaches to")
+    ap.add_argument("--pp", type=int, default=1, help="pipeline-parallel size of that server")
+    ap.add_argument("--assigned-gpus", default=None, help="comma list of the physical GPU indices the server runs on, one per rank (declared, not detected)")
     ap.add_argument("--max-model-len", type=int, default=2048)
     g = ap.add_argument_group("diagnostics (all optional; the defaults behave exactly like earlier versions)")
     g.add_argument("--stage", choices=[*STAGES, *OFFLINE_STAGES], default="full", help="which subsystems to enable (see the module docstring)")
@@ -232,7 +234,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"configuration error: unknown --enable values {sorted(features - FEATURES)}", file=sys.stderr)
                 code = EXIT_CONFIG
                 return code
-        over: dict = {"tp": a.tp, "max_model_len": a.max_model_len}
+        over: dict = {"tp": a.tp, "pp": a.pp, "max_model_len": a.max_model_len}
+        if a.assigned_gpus:
+            try:
+                over["assigned_gpus"] = tuple(int(x) for x in a.assigned_gpus.split(","))
+            except ValueError:
+                print("configuration error: --assigned-gpus must be a comma list of integers", file=sys.stderr)
+                code = EXIT_CONFIG
+                return code
         if a.mode:
             over["mode"] = a.mode
         if a.model:

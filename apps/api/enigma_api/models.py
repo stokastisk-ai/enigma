@@ -33,6 +33,14 @@ class SdkIdentity(Strict):
     driver_version: str | None = Field(default=None, max_length=40)
 
 
+class Parallelism(Strict):
+    """Declared layout of the model server: ``assigned_gpus`` are the devices it runs on, as opposed to every device the runtime detects."""
+    tp: int = Field(ge=1, le=8)
+    pp: int = Field(ge=1, le=8)
+    world_size: int = Field(ge=1, le=64)
+    assigned_gpus: list[int] | None = Field(default=None, max_length=64)
+
+
 class RegisterRequest(Strict):
     connector_version: str = Field(max_length=40)
     is_mock: bool
@@ -43,6 +51,7 @@ class RegisterRequest(Strict):
     gpus: list[GpuInfo] = Field(default_factory=list, max_length=16)
     sdk: SdkIdentity = Field(default_factory=SdkIdentity)
     capabilities: dict[str, bool] = Field(default_factory=dict, max_length=32)
+    parallelism: Parallelism | None = None
 
 
 class Limits(BaseModel):
@@ -197,6 +206,8 @@ class Measured(Strict):
     stream_chunks: int | None = Field(default=None, ge=0, le=100000)
     completion_tokens: int | None = Field(default=None, ge=0, le=100000)   # only when the server reported usage
     prompt_tokens: int | None = Field(default=None, ge=0, le=1_000_000)
+    total_tokens: int | None = Field(default=None, ge=0, le=1_100_000)
+    token_usage_source: str | None = Field(default=None, max_length=40)
     finish_reason: str | None = Field(default=None, max_length=40)
     chunks_per_s: float | None = Field(default=None, ge=0)
     model: str | None = Field(default=None, max_length=200)

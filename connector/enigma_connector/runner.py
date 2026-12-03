@@ -61,8 +61,10 @@ class Connector:
     def register(self) -> dict:
         inv = self.gpu.inventory() if self.gpu else []
         caps = {"nvml": self.gpu is not None, "vllm_metrics": self.vllm is not None, "mock": self.is_mock}
+        layout = {"tp": self.cfg.tp, "pp": self.cfg.pp, "world_size": self.cfg.tp * self.cfg.pp,
+                  **({"assigned_gpus": list(self.cfg.assigned_gpus)} if self.cfg.assigned_gpus else {})}       # "gpus" below = all detected devices
         body = {"connector_version": __version__, "is_mock": self.is_mock, "served_model": self.cfg.served_model or "unknown", "tp": self.cfg.tp, "pp": self.cfg.pp,
-                "max_model_len": self.cfg.max_model_len,
+                "max_model_len": self.cfg.max_model_len, "parallelism": layout,
                 "gpus": [{k: g.get(k) for k in ("index", "uuid", "name", "memory_total_mib")} for g in inv],
                 "sdk": {k: v for k, v in {**self.sdk_identity, "driver_version": (inv[0].get("driver") if inv else None)}.items() if v}, "capabilities": caps}
         self.diag.emit("register_inventory", gpus=len(inv), nvml=self.gpu is not None)

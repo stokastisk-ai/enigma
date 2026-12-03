@@ -392,6 +392,8 @@ class FirebaseApi:
             mask=False, exists=False))
         caps = dict(b.get("capabilities") or {})
         caps["gpus"] = b.get("gpus") or []
+        if b.get("parallelism"):
+            caps["parallelism"] = dict(b["parallelism"])
         writes.append(self.s.write(f"{self.base}/runtimes/{self.rt}", {
             "servedModel": b.get("served_model") or "unknown", "tp": b.get("tp"), "pp": b.get("pp"), "maxModelLen": b.get("max_model_len"),
             "capabilities": caps, "binaryIdentity": {k: str(v) for k, v in (b.get("sdk") or {}).items() if v is not None},
