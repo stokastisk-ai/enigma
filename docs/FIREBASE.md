@@ -85,6 +85,32 @@ still generating) for `REQUIRED_DISTINCT_JOBS` (2), then 03-8 shuts down, so "Ru
 `INTERACTIVE_PLAYGROUND` reports once and 03-8 raises `SHUTDOWN_HELD` (connector and vLLM keep running) until `STOP_CONNECTOR_NOW = True`
 or the pass is reached. `NO_PROMPT_TEST = True` is a deliberate run without prompts. `STOP_CONNECTOR_NOW` is always honoured.
 
+**Tokens, layout and freshness.** A job result carries `prompt_tokens`, `completion_tokens`, `total_tokens` and
+`token_usage_source = vllm_stream_usage` only when the server sent a consistent per-request `usage` object; otherwise the console shows
+"not reported". Stream chunks are not tokens. A connector may declare `parallelism {tp, pp, world_size, assigned_gpus}`; the console keeps
+assigned GPUs apart from detected ones. Heartbeat age and telemetry sample age are judged separately (samples arrive in 30 s batches: live up
+to 45 s, stale after 120 s). A run that was never closed is labelled stale for display only.
+
+## Notebook 04: Gemma 3 1B IT on Stokastisk build 5 (2×T4)
+Original `google/gemma-3-1b-it` safetensors at a pinned revision, loaded as **float32**: the T4 has no native BF16 and the vLLM engine in
+build 5 refuses FP16 for Gemma 3. No quantized or substitute model is used and the wheel is not modified. Static compatibility checks are not
+runtime evidence; **no mode of this notebook has a real Kaggle result yet.**
+
+| Mode | Layout | Proof required for PASS |
+|---|---|---|
+| TP1 | TP=1, PP=1, GPU 0 | worker report, server rank line, generation, token counter, benchmark, verified shutdown |
+| TP2 | TP=2, PP=1, GPUs 0,1 | two distinct GPUs, every layer on both, parameters smaller than the TP1 worker's |
+| PP2 | TP=1, PP=2, GPUs 0,1 (experimental) | two distinct GPUs, disjoint layer sets covering the model, every held layer executed |
+| TP=2 with PP=2 | needs 4 GPUs; SDK world-size limit is 2 | gate only: `BLOCKED_INSUFFICIENT_GPUS` on 2×T4 |
+
+Running it (owner, manually):
+1. Accept the Gemma license at https://huggingface.co/google/gemma-3-1b-it; create a **read** token.
+2. Upload the notebook; Accelerator **GPU T4 x2**; Internet on; attach Secrets `HF_TOKEN` and `ENIGMA_RUNTIME_TOKEN`.
+3. Defaults: `SELECTED_MODES="ALL_SEQUENTIAL"`, `LIVE_MODE="TP2"`, `SESSION_MODE="FINITE_ACCEPTANCE"`. Run All.
+4. When 04-13 prints `ACCEPTANCE WINDOW OPEN`, send two different prompts in the Playground to the printed runtime.
+5. After 04-14 and 04-15, download the executed notebook and the evidence ZIP.
+6. Live-only session for another mode (separate attempt): `SELECTED_MODES="TP2_PP2_CAPABILITY_CHECK"`, `LIVE_MODE="PP2"`. Run All.
+
 ## Quota budget (Spark: 50k reads, 20k writes, 20k deletes per day; 1 GiB)
 Connector defaults on Firebase: heartbeat 60 s (1 write), telemetry batch 30 s (1 write), claim poll 3 s hot / 15 s idle (1 read per empty query),
 stream flush 1 s (2 writes per flush). A 12 h Kaggle session ≈ 720 heartbeats + 1,440 telemetry writes + ~3–14k poll reads. Browsers use shared
