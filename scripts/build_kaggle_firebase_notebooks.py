@@ -345,6 +345,8 @@ def nb_04() -> list[dict]:
     live_status = ('if LIVE_MODE == "NONE":\n    print("LIVE_MODE = NONE: no Playground session")\nelse:\n'
                    + "".join("    " + line if line.strip() else line for line in status.strip("\n").splitlines(keepends=True)))
     environment = CELLS["environment"].replace('require("remote_ready")', 'require("runtime_identity", "runtime_scope", "runtime_query", "diag_endpoint")')
+    install = _adapt(CELLS["install_wheel"], [("ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = False      # set True deliberately: build 5 pins pydantic-settings==2.16.2; Kaggle ships 2.16.3 (2.16.3 is a security release)",
+                                              "# ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE is set in 04-0")])
     return [
         md(NB04.INTRO),
         code(prelude(N4, "gpu", "firebase", False)),
@@ -358,11 +360,15 @@ def nb_04() -> list[dict]:
         code(environment),
         code(NB04.TOPOLOGY),
         md("## 04-3. Verify and install the immutable build-5 wheel"),
-        code(CELLS["install_wheel"]),
+        code(install),
+        md("## 04-3b. The SDK artifact under test (published build 5, or the experimental candidate derived from it)"),
+        code(NB04.SDK),
         md("## 04-4. Gemma 3 1B IT: gated download, pinned revision, provenance"),
         code(NB04.MODEL),
         md("## 04-5. Architecture, precision and backend checks"),
         code(NB04.COMPAT),
+        md("## 04-5b. Focused GPU kernel check"),
+        code(NB04.KERNEL),
         md("## 04-6. Distributed preflight (NCCL)"),
         code(NB04.NCCL),
         code(NB04.NCCL_GATE),
@@ -385,6 +391,8 @@ def nb_04() -> list[dict]:
         code(NB04.SHUTDOWN),
         md("## 04-15. Verdict matrix and evidence ZIP (run even after a failure)"),
         code(NB04.OVERALL),
+        md("## 04-16. Emergency export (independent; only if 04-15 could not run)"),
+        code(NB04.EMERGENCY),
     ]
 
 

@@ -1,3 +1,22 @@
+# Test report — Notebook 03 closeout and Notebook 04 repairs (2026-12-04)
+
+Local: `/usr/local/bin/python3.13` (3.13.15), Node 24.22.2; no virtual environment or container; no local GPU use.
+
+| Suite | Result |
+|---|---|
+| Python (`pytest --ignore=tests/firebase_emulator`) | **551 passed, 4 skipped** |
+| Connector + notebook cells ↔ Auth/Firestore emulators | **24/24** |
+| Security Rules (emulator; rules unchanged) | **37/37** |
+| Web | typecheck ✔ · lint ✔ · unit **24/24** · browser (emulators) **18/18** · static export ✔ |
+| Notebook 03 on real Kaggle 2×T4, connector `4e2d3a06`, run by the owner 2026-12-03 (attempt `20261203T145640Z-088db3ae`) | **`END_TO_END_PASS`**, **`PLAYGROUND_PASS`** with 5 browser jobs, Qwen2.5-0.5B-Instruct, build 5, TP=1/PP=1; evidence manifest 19/19. The executed notebook's environment cell had been corrected by the owner (see below) |
+| Read-only check of production for that run (2026-12-04, owner login, GET only) | 5/5 jobs `succeeded` on attempt 1; stored events gap-free and reassembling to the committed SHA-256; a committed assistant message for each; run `ended`; 9/9 composite indexes READY |
+| Notebook 04 on real Kaggle 2×T4, 2026-12-03 (attempt `20261203T154047Z-0cab08cc`, owner-edited cells) | model access and 2-rank NCCL all-reduce **PASS**; FP16 **refused** by the engine; TP1 and PP2 offline and TP2 serving **FAIL**: attention kernel needs 81920 bytes of shared memory, T4 limit 65536; TP2 offline proof not run; Playground **NOT_TESTED** |
+| Repaired Notebook 04 on Kaggle | **NOT_RUN**: CPU dry run against fakes only. GPU kernel check, candidate SDK, TP1, TP2, PP2 and Playground: **NOT_TESTED** |
+
+Defects fixed here that the earlier fake-based dry run did not show: the shared environment cell passed `gpus=` twice (notebooks 02–04), and
+notebook 04 passed `name=` to `mark()` three times; both are `TypeError`s on Kaggle. The dry run now uses the real signatures and a static
+check covers all four notebooks. An engine that had already exited and held nothing was also recorded as a failed shutdown.
+
 # Test report — token usage, TP/PP metadata and Notebook 04 (2026-12-03)
 
 Local: `/usr/local/bin/python3.13` (3.13.15), Node 24.22.2; no virtual environment or container; no local GPU use.

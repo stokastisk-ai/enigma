@@ -91,10 +91,12 @@ or the pass is reached. `NO_PROMPT_TEST = True` is a deliberate run without prom
 assigned GPUs apart from detected ones. Heartbeat age and telemetry sample age are judged separately (samples arrive in 30 s batches: live up
 to 45 s, stale after 120 s). A run that was never closed is labelled stale for display only.
 
-## Notebook 04: Gemma 3 1B IT on Stokastisk build 5 (2×T4)
-Original `google/gemma-3-1b-it` safetensors at a pinned revision, loaded as **float32**: the T4 has no native BF16 and the vLLM engine in
-build 5 refuses FP16 for Gemma 3. No quantized or substitute model is used and the wheel is not modified. Static compatibility checks are not
-runtime evidence; **no mode of this notebook has a real Kaggle result yet.**
+## Notebook 04: Gemma 3 1B IT on Stokastisk (2×T4)
+Original `google/gemma-3-1b-it` safetensors at a pinned revision, loaded as **float32**: the T4 has no native BF16 and the engine refuses FP16
+for Gemma 3. No quantized or substitute model is used. In float32 the published build 5 cannot start this model on a T4 (global attention
+needs 81920 bytes of shared memory; limit 65536), shown by the owner's run of 2026-12-03. `SDK_ARTIFACT="candidate-7rc1"` builds an
+**experimental, unpublished** derivative in the session from the hash-verified build 5, using two hash-pinned files of the Stokastisk
+repository; `"build5"` reproduces the failure. **No mode of this notebook has a passing real Kaggle result yet.**
 
 | Mode | Layout | Proof required for PASS |
 |---|---|---|
@@ -103,13 +105,21 @@ runtime evidence; **no mode of this notebook has a real Kaggle result yet.**
 | PP2 | TP=1, PP=2, GPUs 0,1 (experimental) | two distinct GPUs, disjoint layer sets covering the model, every held layer executed |
 | TP=2 with PP=2 | needs 4 GPUs; SDK world-size limit is 2 | gate only: `BLOCKED_INSUFFICIENT_GPUS` on 2×T4 |
 
-Running it (owner, manually):
+Running it (owner, manually; settings are in cell 04-0, one new session each):
 1. Accept the Gemma license at https://huggingface.co/google/gemma-3-1b-it; create a **read** token.
-2. Upload the notebook; Accelerator **GPU T4 x2**; Internet on; attach Secrets `HF_TOKEN` and `ENIGMA_RUNTIME_TOKEN`.
-3. Defaults: `SELECTED_MODES="ALL_SEQUENTIAL"`, `LIVE_MODE="TP2"`, `SESSION_MODE="FINITE_ACCEPTANCE"`. Run All.
-4. When 04-13 prints `ACCEPTANCE WINDOW OPEN`, send two different prompts in the Playground to the printed runtime.
-5. After 04-14 and 04-15, download the executed notebook and the evidence ZIP.
-6. Live-only session for another mode (separate attempt): `SELECTED_MODES="TP2_PP2_CAPABILITY_CHECK"`, `LIVE_MODE="PP2"`. Run All.
+2. Upload the notebook; Accelerator **GPU T4 x2**; Internet on; attach Secrets `HF_TOKEN` and `ENIGMA_RUNTIME_TOKEN`. Set
+   `ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = True` if you accept the documented downgrade.
+3. Kernel validation: `SELECTED_MODES="KERNEL_CHECK_ONLY"`. Run All. Stop here unless 04-5b is PASS.
+4. `SELECTED_MODES="TP1"`, then `"TP2"`, then `"PP2"`. Download the evidence ZIP after each.
+5. Playground, one mode per session: `SELECTED_MODES="TP2"`, `LIVE_MODE="TP2"` (same for PP2). The mode is served only after its offline
+   proof, serving check and shutdown passed in that session. When 04-13 prints `ACCEPTANCE WINDOW OPEN`, send two different prompts.
+6. Always download the executed notebook and the evidence ZIP. If the run stopped early, run 04-15 (or 04-16) by hand first.
+
+A deterministic failure (kernel shared memory, model configuration refusal) is remembered on the VM for that exact artifact, model,
+configuration and GPUs and not re-run unless `RETRY_FAILED=True`; a PASS is never reused.
+
+**Notebook 03 closeout (2026-12-03).** `END_TO_END_PASS` with five browser jobs; production re-checked read-only on 2026-12-04. Details:
+[TEST_REPORT](TEST_REPORT.md).
 
 ## Quota budget (Spark: 50k reads, 20k writes, 20k deletes per day; 1 GiB)
 Connector defaults on Firebase: heartbeat 60 s (1 write), telemetry batch 30 s (1 write), claim poll 3 s hot / 15 s idle (1 read per empty query),
