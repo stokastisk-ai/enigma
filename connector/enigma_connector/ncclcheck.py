@@ -22,7 +22,8 @@ def worker(rank: int, world: int, init_file: str, out_dir: str) -> None:
         props = torch.cuda.get_device_properties(rank)
         with open(f"{out_dir}/rank{rank}.json", "w") as fh:
             json.dump({"rank": rank, "gpu_uuid": str(getattr(props, "uuid", "")), "gpu_name": props.name,
-                       "sum_ok": bool((t == world * (world + 1) / 2).all().item())}, fh)
+                       "sum_ok": bool((t == world * (world + 1) / 2).all().item()), "backend": str(dist.get_backend()),
+                       "nccl_version": ".".join(str(x) for x in torch.cuda.nccl.version())}, fh)
         dist.barrier()
     finally:
         dist.destroy_process_group()
@@ -32,6 +33,23 @@ def result(ranks: list[dict], world: int) -> dict:
     uuids = {r.get("gpu_uuid") for r in ranks}
     ok = len(ranks) == world and all(r.get("sum_ok") for r in ranks) and len(uuids) == world and "" not in uuids
     return {"ok": ok, "world_size": world, "ranks": ranks}
+
+
+def problems(report: dict, gpu_uuids: list[str], *, returncode: int, timed_out: bool) -> list[str]:
+    """Why a preflight report does not prove one NCCL all-reduce over exactly these physical GPUs. Empty list = proven."""
+    bad = []
+    if timed_out or returncode != 0 or not report.get("ok"):
+        bad.append(f"preflight failed (rc={returncode}, timed_out={timed_out}): {report.get('error_type')}: {str(report.get('error'))[:300]}")
+        return bad
+    ranks = report.get("ranks") or []
+    want = {u.removeprefix("GPU-") for u in gpu_uuids}
+    if report.get("world_size") != len(want) or sorted(r.get("rank") for r in ranks) != list(range(len(want))):
+        bad.append(f"world size {report.get('world_size')} / ranks {[r.get('rank') for r in ranks]} do not match {len(want)} GPUs")
+    if {str(r.get("gpu_uuid", "")).removeprefix("GPU-") for r in ranks} != want:
+        bad.append("ranks did not use exactly the GPUs of the topology cell")
+    if {r.get("backend") for r in ranks} != {"nccl"}:
+        bad.append(f"backend {sorted({str(r.get('backend')) for r in ranks})}, expected nccl")
+    return bad
 
 
 def main(argv: list[str] | None = None) -> int:

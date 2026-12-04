@@ -1,29 +1,40 @@
-"""Notebook 04 cells: Gemma 3 1B IT on Stokastisk build 5, TP=1 / TP=2 with PP=1 / TP=1 with PP=2 on 2x Tesla T4, with Enigma + Firebase
+"""Notebook 04 cells: Gemma 3 1B IT on Stokastisk, TP=1 / TP=2 with PP=1 / TP=1 with PP=2 on 2x Tesla T4, with Enigma + Firebase
 (imported by scripts/build_kaggle_firebase_notebooks.py; the strings are notebook source).
 
-The pinned vLLM inside the immutable build-5 wheel refuses float16 for model type gemma3_text, and the T4 (SM75) has no native bfloat16, so the
-unchanged wheel can only run this checkpoint in float32 (unquantized; every BF16 value is represented exactly). The notebook proves the refusal
-at run time and never patches the wheel, spoofs the model type or substitutes another model.
+The pinned vLLM refuses float16 for model type gemma3_text and the T4 (SM75) has no native bfloat16, so this checkpoint runs in float32
+(unquantized). In float32 the immutable build-5 wheel cannot compile the global-attention prefill within the T4's 64 KiB of shared memory
+(81920 bytes), so the notebook runs either build 5 (to reproduce that) or the experimental 7rc1 candidate built in the session from build 5 by a
+pinned, reviewed script of the Stokastisk repository. Each result belongs to the artifact it names. The guard against float16 is never bypassed,
+the model type never spoofed and no other model substituted.
 
-Logic lives in the reviewed connector package (gemma, parallel, rankprobe, ncclcheck, bench, evidencepack) so it is unit-tested; cells only
-orchestrate. The kernel never initialises CUDA: every GPU activity is a separate process."""
+Logic lives in the reviewed connector package (gemma, parallel, rankprobe, ncclcheck, bench, evidencepack, experiment) so it is unit-tested;
+cells only orchestrate. The kernel never initialises CUDA: every GPU activity is a separate process."""
 
-INTRO = ("# 04. Enigma × Stokastisk build 5 — Gemma 3 1B IT, multi-GPU (2×T4)\n"
+INTRO = ("# 04. Enigma × Stokastisk — Gemma 3 1B IT on 2×T4\n"
          "Accelerator = **GPU T4 x2**, Internet **on**. Kaggle Secrets: `ENIGMA_RUNTIME_TOKEN` (a REAL runtime key) and `HF_TOKEN` (read token). "
          "Gemma is gated: open https://huggingface.co/google/gemma-3-1b-it with the account that owns the token and **accept the license** first.\n\n"
-         "**Precision:** the original BF16 safetensors are loaded as **float32**. The T4 has no native BF16, and the vLLM engine inside build 5 "
-         "refuses FP16 for Gemma 3 (\"numerical instability\"); cell 04-5 demonstrates that refusal. No quantized or substitute model is ever used.\n\n"
-         "**Modes** (set in 04-0): `TP1`, `TP2` (TP=2, PP=1), `PP2` (TP=1, PP=2, experimental), `ALL_SEQUENTIAL` (default), "
-         "`TP2_PP2_CAPABILITY_CHECK`. TP=2 combined with PP=2 needs four GPUs and a world size the SDK refuses: it is gated, never reduced.\n\n"
-         "**Order:** 04-1 Firebase readiness (no GPU) → 04-2 hardware → 04-3 wheel → 04-4 Gemma download → 04-5 precision → 04-6 NCCL → "
-         "04-7..04-9 modes (per-worker proof, then serving + benchmark, then verified shutdown) → 04-10 combined-mode gate → 04-11 comparison → "
-         "04-12/04-13 live Playground for ONE mode (`LIVE_MODE`) → 04-14 shutdown → 04-15 verdicts + evidence ZIP. "
-         "**If a cell stops the run, still execute 04-15** to export what exists.\n\n"
+         "**Precision:** the original BF16 safetensors are loaded as **float32**. The T4 has no native BF16 and the engine refuses FP16 for Gemma 3. "
+         "No quantized or substitute model is ever used.\n\n"
+         "**SDK artifact** (`SDK_ARTIFACT`, 04-0): build 5 cannot start this model on a T4 (global attention needs 81920 bytes of shared memory; "
+         "the limit is 65536). `candidate-7rc1` is an **experimental, unpublished** build derived in-session from build 5 by changing one attention "
+         "source file. `build5` reproduces the failure. A result is evidence only for the artifact that produced it.\n\n"
+         "**Run in this order, one setting at a time** (04-0): (1) `SELECTED_MODES = \"KERNEL_CHECK_ONLY\"` — minutes; (2) `\"TP1\"`; "
+         "(3) `\"TP2\"` and `\"PP2\"` (independent; TP2 first proves a TP1 reference worker); (4) live Playground in its own session with "
+         "`SELECTED_MODES` = `LIVE_MODE` = the mode. TP=2 combined with PP=2 needs four GPUs and a world size the SDK refuses: it is gated.\n\n"
+         "A mode is served to Enigma only after its offline proof, serving check and verified shutdown PASSED **in the same session**. A failure that "
+         "repeats deterministically is remembered on this VM and not re-run unless `RETRY_FAILED = True`; a PASS is never reused.\n\n"
+         "**If a cell stops the run, still execute 04-15** (and, if that fails, 04-16). A checkpoint ZIP is also written after the kernel check and "
+         "after every mode. If the Kaggle session itself dies, its files die with it unless the notebook was saved: download the checkpoint ZIP early.\n\n"
          "A verdict applies only to its own mode and layer, in this session. Nothing is PASS until this notebook has shown it.")
 
 CONFIG = r'''# 04-0. Configuration: edit ONLY these lines, before running. They are fixed for the whole attempt.
-SELECTED_MODES = "ALL_SEQUENTIAL"      # "TP1" | "TP2" | "PP2" | "ALL_SEQUENTIAL" | "TP2_PP2_CAPABILITY_CHECK"
-LIVE_MODE = "TP2"                      # mode served to the Enigma Playground in 04-12: "TP1" | "TP2" | "PP2" | "NONE"
+SELECTED_MODES = "TP1"                 # "KERNEL_CHECK_ONLY" | "TP1" | "TP2" | "PP2" | "ALL_SEQUENTIAL" | "TP2_PP2_CAPABILITY_CHECK"
+SDK_ARTIFACT = "candidate-7rc1"        # "candidate-7rc1" (experimental, derived from build 5 in this session) | "build5" (published)
+LIVE_MODE = "NONE"                     # mode served to the Enigma Playground in 04-12: "TP1" | "TP2" | "PP2" | "NONE"
+ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = False   # set True deliberately: build 5 pins pydantic-settings==2.16.2; Kaggle ships 2.16.3 (a security release)
+REPRODUCE_FP16_REFUSAL = False         # True = also start the engine once in float16 to record its refusal (the installed source is always read)
+RETRY_FAILED = False                   # True = run again a configuration that already failed deterministically on this VM
+DIAGNOSTIC_SERVER_REPRODUCTION = False # True = start a server even after a failed offline proof, only to capture its error; never with the connector
 SESSION_MODE = "FINITE_ACCEPTANCE"     # "FINITE_ACCEPTANCE" | "INTERACTIVE_PLAYGROUND"
 NO_PROMPT_TEST = False                 # True = no human prompts: Playground verdict stays PLAYGROUND_NOT_TESTED
 SESSION_MINUTES = 60
@@ -34,10 +45,12 @@ MAX_NUM_SEQS = 8
 PORT = 8000
 BENCH_MAX_TOKENS, BENCH_ROUNDS, BENCH_CONCURRENCY = 64, 2, 4
 assert LIVE_MODE in ("TP1", "TP2", "PP2", "NONE") and SESSION_MODE in ("FINITE_ACCEPTANCE", "INTERACTIVE_PLAYGROUND")
+assert SDK_ARTIFACT in ("build5", "candidate-7rc1")
+assert not (DIAGNOSTIC_SERVER_REPRODUCTION and LIVE_MODE != "NONE"), "a diagnostic reproduction session never starts the connector"
 assert MODEL_DTYPE == "float32", "build 5 refuses float16 for Gemma 3 and the T4 has no native bfloat16: only float32 can run unmodified"
 # Evidence redaction additionally covers Hugging Face tokens in this notebook.
 _SECRET_RE = re.compile(_SECRET_RE.pattern + r"|\bhf_[A-Za-z0-9]{20,}")
-mark("config", selected=SELECTED_MODES, live=LIVE_MODE, session=SESSION_MODE, dtype=MODEL_DTYPE, max_model_len=MAX_MODEL_LEN,
+mark("config", selected=SELECTED_MODES, sdk_artifact=SDK_ARTIFACT, retry_failed=RETRY_FAILED, live=LIVE_MODE, session=SESSION_MODE, dtype=MODEL_DTYPE, max_model_len=MAX_MODEL_LEN,
      gpu_memory_utilization=GPU_MEMORY_UTILIZATION, max_num_seqs=MAX_NUM_SEQS)
 '''
 
@@ -53,6 +66,50 @@ open(f"{ATTEMPT_DIR}/topology.txt", "w").write(_cc.stdout + "\n" + _topo.stdout)
 print(_cc.stdout, _topo.stdout, sep="\n")
 verdict("topology", "PASS" if len(GPUS) == 2 and CAPABILITY == (7, 5) else "INCONCLUSIVE",
         f"{len(GPUS)} GPU(s), compute capability {GPUS[0][3]}, baseline memory {BASELINE_MIB}", gpu_uuids=[g[1] for g in GPUS], capability=GPUS[0][3])
+'''
+
+SDK = r'''# 04-3b. The SDK artifact under test. The two reviewed files come from one pinned commit of the Stokastisk repository and are used only if
+# their SHA-256 matches. For the candidate, the published build-5 file verified in 04-3 is the only input; build 5 itself is never modified.
+require("install")
+from enigma_connector import experiment
+STOKASTISK_REV = "4257b99cfdd04ba9c9387a23acd693533b1d30ea"
+PINNED = {"sm75_shmem_candidate.py": "c7d7892cefe12848ef39e18c351e54bc1bcfff062ca6ce50dcfdc867d13c8815",
+          "sm75_attention_check.py": "0f4e0ad7522d89a733559c0e851fa603ed7303407c496c765eeaa189f3b21887"}
+CANDIDATE_CONTENT_DIGEST = "4c0b43ded64d83406b0ad3adba1ffb7179bac8cd6eb089dcfb40cc023e47973e"
+PATCHED_MEMBER_SHA256 = "b0dba9779077743376f47614806ae07cf48a4bda40a7bf48c95f2ea0d917c76c"
+SDK_WORK = pathlib.Path(f"/tmp/enigma-sdk/{ATTEMPT}")               # outside /kaggle/working: wheels are never notebook output or evidence
+SDK_WORK.mkdir(parents=True, exist_ok=True)
+try:
+    for _n, _h in PINNED.items():
+        experiment.fetch_pinned(f"https://raw.githubusercontent.com/stokastisk-ai/stokastisk/{STOKASTISK_REV}/candidate/{_n}", _h, SDK_WORK / _n)
+except (OSError, ValueError) as e:
+    verdict("sdk_artifact", "FAIL", f"pinned Stokastisk files: {type(e).__name__}: {e}")
+CHECKER = str(SDK_WORK / "sm75_attention_check.py")
+if os.path.exists(wheel_path):
+    shutil.move(wheel_path, SDK_WORK / os.path.basename(wheel_path))
+BASE_WHEEL = SDK_WORK / os.path.basename(wheel_path)
+SDK = {"artifact": SDK_ARTIFACT, "build": "5", "sha256": WHEEL_SHA256, "content_digest": None, "patch_sha256": None}
+if SDK_ARTIFACT == "candidate-7rc1":
+    _report = f"{ATTEMPT_DIR}/candidate-build-report.json"
+    r = subprocess.run([sys.executable, "-I", str(SDK_WORK / "sm75_shmem_candidate.py"), str(BASE_WHEEL), str(SDK_WORK / "candidate"), "--report", _report],
+                       capture_output=True, text=True, timeout=600)
+    if r.returncode != 0:
+        verdict("sdk_artifact", "FAIL", f"candidate build failed: {r.stderr[-600:]}")
+    _c = json.load(open(_report))
+    if _c["content_digest"] != CANDIDATE_CONTENT_DIGEST:
+        verdict("sdk_artifact", "FAIL", f"candidate content {_c['content_digest']} differs from the reviewed one")
+    _before = inventory()
+    r = subprocess.run([sys.executable, "-m", "pip", "install", "--no-deps", "--force-reinstall", _c["path"]], capture_output=True, text=True, timeout=600)
+    open(f"{ATTEMPT_DIR}/pip-install-candidate.log", "w").write(r.stdout[-50000:] + r.stderr[-20000:])
+    import importlib.metadata as md
+    _dist = md.distribution("stokastisk")
+    _build = next((l.split(":", 1)[1].strip() for l in (_dist.read_text("WHEEL") or "").splitlines() if l.startswith("Build:")), None)
+    _installed = hashlib.sha256(pathlib.Path(_dist.locate_file("vllm/v1/attention/ops/triton_unified_attention.py")).read_bytes()).hexdigest()
+    if r.returncode != 0 or _build != "7rc1" or _installed != PATCHED_MEMBER_SHA256 or inventory() != _before:
+        verdict("sdk_artifact", "FAIL", f"candidate install: rc={r.returncode}, build={_build}, patched file {_installed[:16]}, other packages changed={inventory() != _before}")
+    SDK = {"artifact": SDK_ARTIFACT, "build": _build, "sha256": _c["sha256"], "content_digest": _c["content_digest"], "patch_sha256": _installed, "base_sha256": WHEEL_SHA256}
+pathlib.Path(f"{ATTEMPT_DIR}/sdk-artifact.json").write_text(json.dumps({**SDK, "stokastisk_rev": STOKASTISK_REV, "files": PINNED}, indent=1))
+verdict("sdk_artifact", "PASS", f"{SDK['artifact']}: installed build {SDK['build']}, wheel sha256 {SDK['sha256'][:16]}", sdk=SDK)
 '''
 
 MODEL = r'''# 04-4. The ORIGINAL google/gemma-3-1b-it safetensors at a pinned immutable revision: downloaded once, verified file by file, reused by every
@@ -113,6 +170,10 @@ CHILD_ENV = {**os.environ, "PYTHONPATH": str(pathlib.Path(sys.modules["enigma_co
 CHILD_ENV.pop("HF_TOKEN", None)
 
 
+def unique(stem, suffix):
+    return experiment.unique_path(ATTEMPT_DIR, stem, suffix)
+
+
 def probe_cmd(tp, pp, dtype, out):
     return [sys.executable, "-m", "enigma_connector.rankprobe", "--model", MODEL_DIR, "--tp", str(tp), "--pp", str(pp), "--dtype", dtype,
             "--max-model-len", str(MAX_MODEL_LEN), "--gpu-memory-utilization", str(GPU_MEMORY_UTILIZATION), "--out", out]
@@ -120,13 +181,13 @@ def probe_cmd(tp, pp, dtype, out):
 
 def child(cmd, name, *, gpus, timeout, extra=None):
     """One isolated GPU child; afterwards its process group must be gone and GPU memory back to baseline, otherwise nothing else may start."""
-    log = f"{ATTEMPT_DIR}/{name}.log"
+    log = unique(name, ".log")
     oom0 = oom_kill_count()
-    rep = parallel.run_isolated(cmd, {**CHILD_ENV, "CUDA_VISIBLE_DEVICES": gpus, **(extra or {})}, log, timeout)
+    rep = parallel.run_isolated(cmd=cmd, env={**CHILD_ENV, "CUDA_VISIBLE_DEVICES": gpus, **(extra or {})}, log_path=log, timeout_s=timeout)
     held = bench.wait_released(BASELINE_MIB, port=PORT, pgid=rep["pgid"])
     oom1 = oom_kill_count()
     rep.update(oom_kill_delta=None if oom0 is None or oom1 is None else oom1 - oom0, still_held=held)
-    mark("child_done", name=name, **{k: v for k, v in rep.items() if k != "log"})
+    mark("child_done", label=name, **{k: v for k, v in rep.items() if k != "log"})
     if held:
         verdict(f"{name}.release", "FAIL", f"resources not released after {name}: {held}; start a new session")
     return rep
@@ -139,38 +200,78 @@ def read_json(path):
         return {"ok": False, "error": "the child wrote no report"}
 
 
-_rep = child(probe_cmd(1, 1, "half", f"{ATTEMPT_DIR}/fp16-attempt.json"), "fp16-attempt", gpus="0", timeout=600)
-_fp16 = read_json(f"{ATTEMPT_DIR}/fp16-attempt.json")
-if _fp16.get("ok"):
-    record("fp16_request", "PASS", "unexpected: this engine accepted float16; MODEL_DTYPE stays float32 until that is reviewed")
-elif "does not support float16" in str(_fp16.get("error")):
-    record("fp16_request", "BLOCKED_MODEL_COMPATIBILITY", f"engine: {str(_fp16.get('error'))[-300:]}")
+def checkpoint(stage):
+    """Best-effort evidence ZIP after a stage, so that a later crash cannot lose what already exists. Never raises."""
+    try:
+        from enigma_connector import evidencepack
+        evidencepack.build(ATTEMPT_DIR, f"{pathlib.Path(ATTEMPT_DIR).parent}/{NOTEBOOK}-{ATTEMPT}-checkpoint.zip",
+                           {"attempt": ATTEMPT, "stage": stage, "sdk": globals().get("SDK"), "results": RESULTS})
+    except Exception as e:                                                     # noqa: BLE001 - a checkpoint must not change a verdict
+        print(f"checkpoint after {stage} failed: {type(e).__name__}", flush=True)
+
+
+# --- end of helpers ---
+if not REPRODUCE_FP16_REFUSAL:
+    record("fp16_request", "NOT_TESTED", f"not started (REPRODUCE_FP16_REFUSAL=False); installed engine source says: {REFUSAL or 'no refusal found'}")
 else:
-    record("fp16_request", "FAIL", f"float16 attempt failed for another reason: {_fp16.get('error_type')}: {str(_fp16.get('error'))[-300:]}")
+    _out = unique("fp16-attempt", ".json")
+    child(probe_cmd(1, 1, "half", _out), "fp16-attempt", gpus="0", timeout=600)
+    _fp16 = read_json(_out)
+    if _fp16.get("ok"):
+        record("fp16_request", "PASS", "unexpected: this engine accepted float16; MODEL_DTYPE stays float32 until that is reviewed")
+    elif "does not support float16" in str(_fp16.get("error")):
+        record("fp16_request", "BLOCKED_MODEL_COMPATIBILITY", f"engine: {str(_fp16.get('error'))[-300:]}")
+    else:
+        record("fp16_request", "FAIL", f"float16 attempt failed for another reason: {_fp16.get('error_type')}: {str(_fp16.get('error'))[-300:]}")
 verdict("compatibility", "PASS" if COMPAT_REPORT["architecture_registered"] and COMPAT_REPORT["gemma3_source_present"]
         and COMPAT_REPORT["heads_divisible_by_tp2"] and DECISIONS[MODEL_DTYPE][0] == "ALLOWED" else "FAIL",
         f"static checks; running in {MODEL_DTYPE} ({DECISIONS[MODEL_DTYPE][1]})", report=COMPAT_REPORT)
 '''
 
-NCCL = r'''# 04-6. Distributed preflight: one NCCL all-reduce across both T4s in its own processes, with the SDK's T4 NCCL settings. The transport is
-# what NCCL's own log says; PCIe throughput is never presented as NCCL bandwidth.
+KERNEL = r'''# 04-5b. Focused GPU kernel check (minutes, one T4, its own process): the installed engine's unified-attention kernel for Gemma 3 1B shapes
+# (local and global, prefill and decode), FP16/GQA/Qwen shapes, each against an independent PyTorch reference, with the shared memory the compiled
+# kernel itself reports. With build5 the global FP32 prefill is expected to fail; with the candidate every case must pass.
+require("compatibility", "sdk_artifact")
+_out = unique("attention-gpu", ".json")
+_rep = child([sys.executable, "-B", CHECKER, "--mode", "gpu", "--out", _out], "attention-gpu", gpus="0", timeout=900)
+ATTENTION = read_json(_out)
+_bad = experiment.kernel_check_problems(ATTENTION)
+if _rep["returncode"] != 0 and not _bad:
+    _bad = [f"the checker exited with {_rep['returncode']}"]
+record("kernel_gpu", "PASS" if not _bad else "FAIL", "; ".join(_bad)[:900] or
+       f"{len(ATTENTION['cases'])} cases match the PyTorch reference and fit {ATTENTION['device']['shared_memory_limit']} bytes on {ATTENTION['device']['name']}",
+       sdk=SDK["artifact"])
+checkpoint("kernel_gpu")
+'''
+
+NCCL = r'''# 04-6. Distributed preflight: one NCCL all-reduce across both T4s in its own processes, with the SDK's T4 NCCL settings. It proves the
+# transport only, not the engine. The transport is what NCCL's own log says; PCIe throughput is never presented as NCCL bandwidth.
 require("compatibility", "topology")
 from stokastisk.config import NCCL_ENV_NO_P2P
+from enigma_connector import ncclcheck
 NCCL_ENV = {**NCCL_ENV_NO_P2P, "NCCL_DEBUG": "INFO", "NCCL_DEBUG_SUBSYS": "INIT,NET"}
-rep = child([sys.executable, "-m", "enigma_connector.ncclcheck", "--world", "2", "--out", f"{ATTEMPT_DIR}/nccl.json"], "nccl", gpus="0,1", timeout=300, extra=NCCL_ENV)
-NCCL_REPORT = {**read_json(f"{ATTEMPT_DIR}/nccl.json"), **parallel.parse_nccl_log(open(rep["log"], errors="replace").read())}
-print(json.dumps(NCCL_REPORT, indent=1))
-record("nccl", "PASS" if NCCL_REPORT.get("ok") and rep["returncode"] == 0 else "FAIL",
-       f"all-reduce across 2 GPUs ok={NCCL_REPORT.get('ok')}; transports {NCCL_REPORT['transports'] or 'not logged'}")
+NCCL_NEEDED = any(parallel.MODES[k].world_size > 1 for k in parallel.selected_modes(SELECTED_MODES)) or LIVE_MODE in ("TP2", "PP2")
+if not NCCL_NEEDED:
+    NCCL_REPORT = None
+    record("nccl", "NOT_TESTED", "no multi-GPU mode selected")
+else:
+    _out = unique("nccl", ".json")
+    rep = child([sys.executable, "-m", "enigma_connector.ncclcheck", "--world", "2", "--out", _out], "nccl", gpus="0,1", timeout=300, extra=NCCL_ENV)
+    NCCL_REPORT = {**read_json(_out), **parallel.parse_nccl_log(open(rep["log"], errors="replace").read())}
+    print(json.dumps(NCCL_REPORT, indent=1))
+    _bad = ncclcheck.problems(NCCL_REPORT, [g[1] for g in GPUS[:2]], returncode=rep["returncode"], timed_out=rep["timed_out"])
+    record("nccl", "PASS" if not _bad else "FAIL", "; ".join(_bad) or
+           f"all-reduce across 2 distinct GPUs, NCCL {NCCL_REPORT['ranks'][0].get('nccl_version')}; transports {NCCL_REPORT['transports'] or 'not logged'}")
 '''
 
 MODE_FUNCTIONS = r'''# 04-7a. One procedure for every mode: gate -> offline per-worker proof -> serving (workers' own rank lines, real inference, token counter,
 # fair benchmark) -> shutdown with verified release. A failing mode is recorded and the next one runs; an unreleased resource stops everything.
-require("compatibility", "nccl_ready")
+require("compatibility", "nccl_ready", "sdk_artifact")
 from stokastisk import StokastiskConfig, serving
 from stokastisk.serving import ServerProcess
 from enigma_connector import serverctl
 serverctl.prepare_loopback_env()
+CACHE = experiment.FailureCache(pathlib.Path(ATTEMPT_DIR).parent / "experiment-cache.json")      # deterministic FAILURES of this VM only
 MODE_RESULTS = {}
 REFERENCE = None                                    # the TP=1 worker report: tensor shards are proven against it
 
@@ -180,9 +281,24 @@ def layout_cfg(m):
                             gpu_memory_utilization=GPU_MEMORY_UTILIZATION)
 
 
+def experiment_key(m):
+    return experiment.attempt_key(sdk_sha256=SDK["sha256"], connector_rev=globals().get("CONNECTOR_REV"), model_revision=gemma.REVISION,
+                                  dtype=MODEL_DTYPE, attention_backend="TRITON_ATTN", tp=m.tp, pp=m.pp,
+                                  engine_settings=[MAX_MODEL_LEN, GPU_MEMORY_UTILIZATION], gpu_uuids=[GPUS[i][1] for i in m.gpus],
+                                  patch_sha256=SDK["patch_sha256"])
+
+
 def offline_proof(m):
     global REFERENCE
-    out = f"{ATTEMPT_DIR}/{m.key}-ranks.json"
+    key = experiment_key(m)
+    if RETRY_FAILED:
+        CACHE.forget(key)
+    known = CACHE.get(key)
+    if known:
+        record(f"{m.key}.offline_distributed", "BLOCKED_BY_PREREQUISITE", f"not run: this exact configuration already failed deterministically in attempt "
+               f"{known['attempt']}: {known['category']}: {known['message']} (RETRY_FAILED = True runs it again)", root_cause=known)
+        return {"ok": False, "error": known["message"]}, "BLOCKED_BY_PREREQUISITE"
+    out = unique(f"{m.key}-ranks", ".json")
     rep = child(probe_cmd(m.tp, m.pp, MODEL_DTYPE, out), f"{m.key}-offline", gpus=m.cuda_visible_devices, timeout=1200,
                 extra=NCCL_ENV if m.world_size > 1 else None)
     r = read_json(out)
@@ -207,8 +323,15 @@ def offline_proof(m):
     if m.key == "TP1" and not problems:
         REFERENCE = r["ranks"][0]
     status = "PASS" if not problems else "FAIL"
+    cause = None
+    if problems:
+        cause = experiment.root_cause(str(r.get("error")), open(rep["log"], errors="replace").read())
+        if cause:
+            CACHE.remember(key, cause, ATTEMPT, m.key)
+            problems.insert(0, f"{cause['category']}: {cause['message']}")
     record(f"{m.key}.offline_distributed", status, "; ".join(problems) or
-           "; ".join(f"pp{x['pp_rank']}/tp{x['tp_rank']} on {x['gpu_uuid'][:12]}: {len(x['layers'])} layers, {x['param_bytes'] / 2**30:.2f} GiB" for x in r["ranks"]))
+           "; ".join(f"pp{x['pp_rank']}/tp{x['tp_rank']} on {x['gpu_uuid'][:12]}: {len(x['layers'])} layers, {x['param_bytes'] / 2**30:.2f} GiB" for x in r["ranks"]),
+           root_cause=cause)
     return r, status
 
 
@@ -216,7 +339,7 @@ def start_server(m, name):
     cfg = layout_cfg(m)
     os.makedirs(f"{ATTEMPT_DIR}/{name}", exist_ok=True)
     srv = ServerProcess(MODEL_DIR, cfg, host="127.0.0.1", port=PORT, served_model_name=MODEL_ID, cuda_visible_devices=m.cuda_visible_devices,
-                        extra_args=("--max-num-seqs", str(MAX_NUM_SEQS)), log_path=f"{ATTEMPT_DIR}/{name}/vllm-server.log")
+                        extra_args=("--max-num-seqs", str(MAX_NUM_SEQS)), log_path=unique(f"{name}/vllm-server", ".log"))
     saved = {k: os.environ.get(k) for k in ("HF_HUB_OFFLINE", "NCCL_DEBUG", "NCCL_DEBUG_SUBSYS")}
     os.environ.update({"HF_HUB_OFFLINE": "1", "NCCL_DEBUG": "INFO", "NCCL_DEBUG_SUBSYS": "INIT,NET"})
     try:
@@ -224,8 +347,16 @@ def start_server(m, name):
         srv.start()
         try:
             srv.wait_ready(timeout=1200)
-        except BaseException:
-            mark("server_start_failed", name=name, log_tail=srv.log_tail(30))
+        except BaseException as e:
+            try:
+                text = open(srv.log_path, errors="replace").read()
+            except OSError:
+                text = ""
+            cause = experiment.root_cause(text)
+            why = f"{type(e).__name__}: {redact(str(e))[-400:]}"
+            why = f"{cause['category']}: {cause['message']} (reported as {why})" if cause else why
+            mark("server_start_failed", label=name, root_cause=cause, log_tail=srv.log_tail(30))
+            record(f"{name}.serving", "FAIL", why, root_cause=cause)             # recorded BEFORE shutdown: nothing later can mask it
             stop_verified(srv, name)
             raise
         srv.cold_start_s = round(time.monotonic() - t, 1)
@@ -236,12 +367,14 @@ def start_server(m, name):
 
 
 def stop_verified(srv, name):
+    """Stop and classify. An engine that had already crashed is a clean release when its group, port and GPU memory are verifiably free;
+    its failure stays recorded under serving. Only resources that are really held stop the run."""
     pgid = getattr(srv, "_pgid", None)
     rep = serverctl.safe_stop(srv)
     held = bench.wait_released(BASELINE_MIB, port=PORT, pgid=pgid)
-    ok = rep.get("action") == "none" or (rep.get("action") == "package_stop" and rep.get("report", {}).get("group_gone"))
-    mark("server_stopped", name=name, report=rep, still_held=held, **gpu_query())
-    record(f"{name}.shutdown", "PASS" if ok and not held else "FAIL", f"{rep.get('action')}; still held: {held or 'nothing'}")
+    v = experiment.release_verdict(rep, held)
+    mark("server_stopped", label=name, report=rep, release=v, still_held=held, **gpu_query())
+    record(f"{name}.shutdown", v["status"], v["reason"], release=v)
     if held:
         raise DiagnosticStop(f"{name}: the server's resources were not released ({held}). Start a new session; run 04-15 to export evidence.")
 
@@ -269,10 +402,29 @@ def run_mode(key):
     if state != "RUNNABLE":
         record(key, state, why)
         return
+    for x in ("offline_distributed", "serving", "benchmark", "shutdown"):
+        RESULTS.pop(f"{key}.{x}", None)                                        # an earlier execution of this cell proves nothing about this one
+
+    def blocked(why):
+        record(f"{key}.offline_distributed", "BLOCKED_BY_PREREQUISITE", why)
+        record(key, "BLOCKED_BY_PREREQUISITE", why)
+
+    kernel = RESULTS.get("kernel_gpu", {}).get("status", "NOT_TESTED")
+    if kernel != "PASS" and not DIAGNOSTIC_SERVER_REPRODUCTION:
+        return blocked(f"the GPU kernel check (04-5b) is {kernel}: {RESULTS.get('kernel_gpu', {}).get('reason', 'not run')[:300]}")
     if m.tp > 1 and REFERENCE is None:
-        print(f"{key}: running the TP1 worker probe first (needed as the shard reference)", flush=True)
-        offline_proof(parallel.MODES["TP1"])
+        if "TP1.offline_distributed" not in RESULTS:
+            print(f"{key}: running the TP1 worker probe first (needed as the shard reference)", flush=True)
+            offline_proof(parallel.MODES["TP1"])
+        if REFERENCE is None:
+            tp1 = RESULTS["TP1.offline_distributed"]
+            return blocked(f"no TP=1 reference worker: TP1 offline is {tp1['status']}: {tp1['reason'][:400]}")
     res["offline"], offline = offline_proof(m)
+    if offline != "PASS" and not DIAGNOSTIC_SERVER_REPRODUCTION:
+        record(f"{key}.serving", "BLOCKED_BY_PREREQUISITE", f"offline proof is {offline}; no server is started")
+        record(key, offline, RESULTS[f"{key}.offline_distributed"]["reason"][:600])
+        pathlib.Path(unique(f"{key}-result", ".json")).write_text(redact(json.dumps(res, indent=1, default=str)))
+        return checkpoint(key)
     srv = None
     try:
         srv = start_server(m, key)
@@ -296,13 +448,15 @@ def run_mode(key):
     except DiagnosticStop:
         raise
     except Exception as e:                                                     # noqa: BLE001 - one mode's failure is its verdict, not the session's
-        record(f"{key}.serving", "FAIL", f"{type(e).__name__}: {redact(str(e))[-600:]}")
+        if RESULTS.get(f"{key}.serving", {}).get("status") != "FAIL":             # a start failure already recorded the engine's own cause
+            record(f"{key}.serving", "FAIL", f"{type(e).__name__}: {redact(str(e))[-600:]}")
     finally:
         if srv is not None:
             stop_verified(srv, key)
-        pathlib.Path(f"{ATTEMPT_DIR}/{key}-result.json").write_text(redact(json.dumps(res, indent=1, default=str)))
+        pathlib.Path(unique(f"{key}-result", ".json")).write_text(redact(json.dumps(res, indent=1, default=str)))
     layers = [RESULTS.get(f"{key}.{x}", {}).get("status", "NOT_TESTED") for x in ("offline_distributed", "serving", "benchmark", "shutdown")]
-    record(key, "PASS" if all(x == "PASS" for x in layers) else "FAIL", f"offline/serving/benchmark/shutdown = {layers}")
+    record(key, "PASS" if all(x == "PASS" for x in layers) else "FAIL", f"offline/serving/benchmark/shutdown = {layers}", sdk=SDK["artifact"])
+    checkpoint(key)
 
 
 def run_if_selected(key):
@@ -314,9 +468,8 @@ def run_if_selected(key):
 
 NCCL_GATE = r'''# 04-6b. Multi-GPU modes need the preflight; TP1 does not. A failed preflight is reported as the reason, never worked around.
 require("compatibility")
-_needs = any(parallel.MODES[k].world_size > 1 for k in parallel.selected_modes(SELECTED_MODES)) or LIVE_MODE in ("TP2", "PP2")
-verdict("nccl_ready", "PASS" if not _needs or RESULTS.get("nccl", {}).get("status") == "PASS" else "FAIL",
-        "NCCL preflight passed or no multi-GPU mode selected" if not _needs or RESULTS.get("nccl", {}).get("status") == "PASS" else "NCCL preflight failed")
+_ok = not NCCL_NEEDED or RESULTS.get("nccl", {}).get("status") == "PASS"
+verdict("nccl_ready", "PASS" if _ok else "FAIL", "NCCL preflight passed or no multi-GPU mode selected" if _ok else "NCCL preflight failed")
 '''
 
 RUN_TP1 = '''# 04-7. TP=1, PP=1 baseline (one T4).
@@ -363,9 +516,9 @@ pathlib.Path(f"{ATTEMPT_DIR}/benchmark-table.txt").write_text(table)
 '''
 
 LIVE = r'''# 04-12. LIVE Playground for ONE mode (LIVE_MODE): its server, local inference, then a supervised background connector that registers a NEW
-# run declaring model, TP, PP and the assigned GPUs. FINITE_ACCEPTANCE (default): 04-13 waits for your prompts. INTERACTIVE_PLAYGROUND: 04-14
-# holds until STOP_CONNECTOR_NOW = True. A LIVE-ONLY session of one mode (no sweep): in 04-0 set SELECTED_MODES = "TP2_PP2_CAPABILITY_CHECK"
-# and LIVE_MODE to that mode, then Run All. TP2 and PP2 are served in separate sessions; their jobs are never counted together.
+# run declaring model, TP, PP and the assigned GPUs. The gate opens only if that mode's offline proof, serving check and verified shutdown PASSED
+# earlier in THIS session: set SELECTED_MODES = LIVE_MODE = that mode in 04-0. FINITE_ACCEPTANCE (default): 04-13 waits for your prompts.
+# INTERACTIVE_PLAYGROUND: 04-14 holds until STOP_CONNECTOR_NOW = True. TP2 and PP2 are served in separate sessions; jobs are never counted together.
 INTERVAL_ARGS = ("--gpu-interval", "1.0", "--vllm-interval", "2.0", "--upload-interval", "30.0")
 if LIVE_MODE == "NONE":
     record("playground", "PLAYGROUND_NOT_TESTED", "LIVE_MODE = NONE")
@@ -381,6 +534,10 @@ else:
     if state != "RUNNABLE":
         record("playground", state, why)
         raise DiagnosticStop(f"{state}: {why}")
+    _closed = experiment.live_gate(LIVE_MODE, RESULTS, ATTEMPT, model_verified=RESULTS.get("model_access", {}).get("status") == "PASS")
+    if _closed:
+        record("playground", "PLAYGROUND_NOT_TESTED", f"live gate closed: {_closed}")
+        raise DiagnosticStop(f"{LIVE_MODE} is not served: {_closed}. In 04-0 set SELECTED_MODES = LIVE_MODE = {LIVE_MODE!r} and run this session from the top.")
     for _k in ("live_registration", "live_scope", "live_heartbeat", "live_telemetry", "live_health", "connector_health", "connector_shutdown", "playground"):
         RESULTS.pop(_k, None)
     LIVE_KEY = f"live-{LIVE_MODE}"
@@ -441,7 +598,8 @@ OVERALL = r'''# 04-15. Verdicts and evidence. Run this even after a failure. Lay
 S = lambda k, d="NOT_TESTED": RESULTS.get(k, {}).get("status", d)                                  # noqa: E731
 MATRIX = {"firebase_readiness": "PASS" if S("runtime_identity") == S("runtime_scope") == S("runtime_query") == "PASS" else S("runtime_identity"),
           "wheel_build5": "PASS" if S("wheel_verified") == S("install") == "PASS" else S("install"),
-          "gemma_access": S("model_access"), "static_compatibility": S("compatibility"), "fp16_request": S("fp16_request"), "nccl_preflight": S("nccl")}
+          "sdk_artifact": {**(globals().get("SDK") or {}), "installed": S("sdk_artifact")}, "gemma_access": S("model_access"),
+          "static_compatibility": S("compatibility"), "gpu_kernel_check": S("kernel_gpu"), "fp16_request": S("fp16_request"), "nccl_preflight": S("nccl")}
 for key in ("TP1", "TP2", "PP2"):
     MATRIX[key] = {x: S(f"{key}.{x}") for x in ("offline_distributed", "serving", "benchmark", "shutdown")} | {"overall": S(key)}
 MATRIX["TP2_PP2"] = S("TP2_PP2")
@@ -450,7 +608,7 @@ MATRIX["live"] = {"mode": globals().get("LIVE_MODE"), "playground": S("playgroun
                   "server_shutdown": S(f"{globals().get('LIVE_KEY')}.shutdown")}
 SUMMARY = {"notebook": NOTEBOOK, "attempt": ATTEMPT, "connector_revision": globals().get("CONNECTOR_REV"), "wheel_sha256": globals().get("WHEEL_SHA256"),
            "model": globals().get("PROVENANCE"), "dtype": globals().get("MODEL_DTYPE"), "compatibility": globals().get("COMPAT_REPORT"),
-           "nccl": globals().get("NCCL_REPORT"), "modes": globals().get("MODE_RESULTS"), "matrix": MATRIX, "results": RESULTS}
+           "sdk": globals().get("SDK"), "attention_gpu": globals().get("ATTENTION"), "nccl": globals().get("NCCL_REPORT"), "modes": globals().get("MODE_RESULTS"), "matrix": MATRIX, "results": RESULTS}
 pathlib.Path(f"{ATTEMPT_DIR}/verdicts.json").write_text(redact(json.dumps({"matrix": MATRIX, "results": RESULTS}, indent=1, default=str)))
 print(json.dumps(MATRIX, indent=1), flush=True)
 try:
@@ -461,4 +619,32 @@ try:
           f"  manifest check: {problems or 'OK'}\nDownload this ZIP and the executed notebook.", flush=True)
 except ImportError:
     print("connector not imported; falling back to the basic archive:", export_evidence(), flush=True)
+'''
+
+EMERGENCY = r'''# 04-16. EMERGENCY export, only needed if 04-15 failed or the kernel was restarted. Standard library only and independent of every other cell:
+# it may be run alone. Small text evidence of the newest attempt, secrets scrubbed, with a manifest; never wheels, weights, caches or environment dumps.
+import hashlib, json, pathlib, re, time, zipfile
+_root = pathlib.Path("/kaggle/working/enigma-diag-attempts")
+_dirs = [d for d in _root.glob("04_*/*") if d.is_dir()]
+_pat = re.compile(r"efb1\.[A-Za-z0-9_-]{16,}|\bhf_[A-Za-z0-9]{20,}|(?i:bearer)\s+[A-Za-z0-9._~+/=-]{8,}|\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]*"
+                  r"|\bAMf-v[A-Za-z0-9_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*")
+if not _dirs:
+    print("no attempt directory: nothing to export")
+else:
+    _src = max(_dirs, key=lambda d: d.stat().st_mtime)
+    _zip = _root / f"{_src.name}-emergency-{time.strftime('%H%M%S', time.gmtime())}.zip"
+    _man, _total = {}, 0
+    with zipfile.ZipFile(_zip, "x", zipfile.ZIP_DEFLATED) as z:
+        for p in sorted(_src.rglob("*")):
+            if p.is_symlink() or not p.is_file() or p.suffix not in (".json", ".jsonl", ".log", ".txt") or "enigma-src" in p.parts or _total > 20_000_000:
+                continue
+            with open(p, "rb") as fh:
+                fh.seek(max(0, p.stat().st_size - 3_000_000))
+                data = fh.read()
+            body = _pat.sub("<REDACTED>", data.decode("utf-8", "replace"))[-1_000_000:].encode()
+            name = p.relative_to(_src).as_posix()
+            z.writestr(name, body)
+            _man[name], _total = {"sha256": hashlib.sha256(body).hexdigest(), "size": len(body)}, _total + len(body)
+        z.writestr("MANIFEST.sha256.json", json.dumps({"files": _man}, indent=1))
+    print(f"emergency ZIP: {_zip} ({_zip.stat().st_size} bytes, {len(_man)} files)")
 '''
