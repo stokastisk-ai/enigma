@@ -33,13 +33,13 @@ class ParallelMode:
 
 MODES = {m.key: m for m in (ParallelMode("TP1", 1, 1), ParallelMode("TP2", 2, 1), ParallelMode("PP2", 1, 2), ParallelMode("TP2_PP2", 2, 2))}
 SEQUENCE = ("TP1", "TP2", "PP2")                                    # ALL_SEQUENTIAL; the combined mode is only ever gated
-SELECTIONS = ("TP1", "TP2", "PP2", "ALL_SEQUENTIAL", "TP2_PP2_CAPABILITY_CHECK")
+SELECTIONS = ("TP1", "TP2", "PP2", "ALL_SEQUENTIAL", "TP2_PP2_CAPABILITY_CHECK", "KERNEL_CHECK_ONLY")
 
 
 def selected_modes(selection: str) -> tuple[str, ...]:
     if selection not in SELECTIONS:
         raise ValueError(f"unknown selection {selection!r}; choose one of {SELECTIONS}")
-    return SEQUENCE if selection == "ALL_SEQUENTIAL" else () if selection == "TP2_PP2_CAPABILITY_CHECK" else (selection,)
+    return SEQUENCE if selection == "ALL_SEQUENTIAL" else () if selection in ("TP2_PP2_CAPABILITY_CHECK", "KERNEL_CHECK_ONLY") else (selection,)
 
 
 def gate(mode: ParallelMode, gpu_count: int, sdk_max_world: int) -> tuple[str, str]:
