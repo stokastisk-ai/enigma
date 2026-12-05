@@ -43,8 +43,8 @@ def test_notebook_is_clean_pinned_and_never_quantized_or_secret_bearing():
     assert "fe80d7c36fa78cf8a26feb1e00bb5f1f006ca45a027450353603976320ae0b3e" in text and 'MODEL_DTYPE = "float32"' in text
     assert "REQUIRED_DISTINCT_JOBS = 2" in text
     config = cell("# 04-0.")
-    for line in ('SELECTED_MODES = "TP1"', 'LIVE_MODE = "NONE"', "RETRY_FAILED = False", "DIAGNOSTIC_SERVER_REPRODUCTION = False",
-                 "REPRODUCE_FP16_REFUSAL = False", "ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = False"):
+    for line in ('SELECTED_MODES = "ALL_SEQUENTIAL"', 'LIVE_MODE = "NONE"', "RETRY_FAILED = False", "DIAGNOSTIC_SERVER_REPRODUCTION = False",
+                 "REPRODUCE_FP16_REFUSAL = False", "ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = True"):
         assert line in config, line
     sdk = cell("# 04-3b.")
     assert re.search(r'STOKASTISK_REV = "[0-9a-f]{40}"', sdk) and len(re.findall(r'"[0-9a-f]{64}"', sdk)) == 4

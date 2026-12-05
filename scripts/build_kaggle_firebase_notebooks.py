@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the four canonical Kaggle notebooks for Enigma on Firebase Spark (outputs never stored):
+"""Generate the canonical Kaggle notebooks for Enigma on Firebase Spark (outputs never stored):
 
   01_enigma_kaggle_platform_firebase_diagnostics   CPU only: environment, bounded HTTPS reachability, runtime credential, authorised and
                                                    unauthorised Firestore access, durable diagnostic events. No Stokastisk, no CUDA, no LLM.
@@ -12,7 +12,12 @@
                                                    PP=2 (per-worker proof, serving, benchmark), a gate for the combined mode, live Playground
                                                    for one mode, evidence ZIP (cells: scripts/kaggle_cells/nb04_gemma.py).
 
-    python3.13 scripts/build_kaggle_firebase_notebooks.py --rev <40-hex pin of notebooks 01-03> --nb04-rev <40-hex pin of notebook 04>
+  05_stokastisk_candidate_qwen25_regression_t4
+                                                   GPU, standalone, unattended: Qwen2.5 end-to-end regression of the experimental 7rc1 candidate.
+  06_enigma_stokastisk_candidate_tp1_live_health   GPU: finite follow-up: TP=1 Playground plus an independent live health check.
+  07_enigma_stokastisk_interactive_playground      GPU: interactive serving session with an explicit shutdown switch (not an acceptance run).
+
+    python3.13 scripts/build_kaggle_firebase_notebooks.py --rev <pin 01-03> --nb04-rev <pin 04> --followup-rev <pin 05-07>
 
 Notebooks 01-03 and notebook 04 are pinned separately, so adding to the connector never changes the validated notebook 03.
 
@@ -41,7 +46,18 @@ NB04 = importlib.util.module_from_spec(_spec4)
 _spec4.loader.exec_module(NB04)
 N1, N2, N3 = ("01_enigma_kaggle_platform_firebase_diagnostics", "02_stokastisk_build5_kaggle_t4_validation", "03_enigma_stokastisk_build5_firebase_integration")
 N4 = "04_enigma_stokastisk_build5_gemma3_1b_parallel_firebase"
-NAMES = (N1, N2, N3, N4)
+N5, N6, N7 = ("05_stokastisk_candidate_qwen25_regression_t4", "06_enigma_stokastisk_candidate_tp1_live_health", "07_enigma_stokastisk_interactive_playground")
+NAMES = (N1, N2, N3, N4, N5, N6, N7)
+
+
+def _cells(name: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / "kaggle_cells" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+NB05, NB06 = _cells("nb05_qwen"), _cells("nb06_live")
 
 
 def md(text: str) -> dict:
@@ -396,6 +412,79 @@ def nb_04() -> list[dict]:
     ]
 
 
+def nb_05() -> list[dict]:
+    environment = CELLS["environment"]
+    install = _adapt(CELLS["install_wheel"], [("ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = False      # set True deliberately: build 5 pins pydantic-settings==2.16.2; Kaggle ships 2.16.3 (2.16.3 is a security release)",
+                                              "# ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE is set in 05-0")])
+    return [
+        md(NB05.INTRO),
+        code(prelude(N5, "gpu", "standalone", False)),
+        code(NB05.CONFIG),
+        code(CELLS["gpu_helpers"]),
+        code(TRANSPORT),
+        code(NB03.RECORD),
+        code('fetch_connector()\nverdict("remote_ready", "PASS", "standalone: no network traffic to Enigma and no secret read")'),
+        md("## 05-1. Environment and GPU topology"),
+        code(environment),
+        code(NB04.TOPOLOGY),
+        md("## 05-2. Verify and install the immutable build-5 wheel"),
+        code(install),
+        md("## 05-3. Derive and install the experimental candidate"),
+        code(NB04.SDK),
+        md("## 05-4. Server helpers and NCCL preflight"),
+        code(NB05.PREPARE),
+        md("## 05-5. Qwen2.5 regression cases"),
+        code(NB05.RUN),
+        md("## 05-6. Verdict matrix and evidence ZIP (run even after a failure)"),
+        code(NB05.OVERALL),
+    ]
+
+
+def _live_variant(intro: str, mode: str, session: str, minutes: int, *, health: bool) -> list[dict]:
+    """Notebook 04 reduced to ONE live mode: same gate, mode procedure, connector and shutdown cells."""
+    drop = ("# 04-8.", "# 04-9.", "# 04-10.", "# 04-11.")
+    cells = [c for c in nb_04() if not (c["cell_type"] == "code" and "".join(c["source"]).startswith(drop))]
+    cells = [c for c in cells if not (c["cell_type"] == "markdown" and "".join(c["source"]).startswith(("## 04-8.", "## 04-9.", "## 04-10.", "## 04-11.")))]
+    cells[0] = md(intro)
+    edits = {"# 04-0.": [('SELECTED_MODES = "ALL_SEQUENTIAL"', f'SELECTED_MODES = "{mode}"'), ('LIVE_MODE = "NONE"', f'LIVE_MODE = "{mode}"'),
+                         ('SESSION_MODE = "FINITE_ACCEPTANCE"', f'SESSION_MODE = "{session}"'), ("SESSION_MINUTES = 60", f"SESSION_MINUTES = {minutes}"),
+                         ("# 04-0. Configuration. The defaults are a finite automatic acceptance (Run All, no edits). Values are fixed for the whole attempt.",
+                          "# 04-0. Fixed automatic policy of this notebook: Run All, no edits.")]}
+    if mode != "TP1":
+        cells = [c for c in cells if not (c["cell_type"] == "code" and "".join(c["source"]).startswith("# 04-7. TP=1"))]
+        cells = [c for c in cells if not (c["cell_type"] == "markdown" and "".join(c["source"]).startswith("## 04-7."))]
+        at = next(i for i, c in enumerate(cells) if "".join(c["source"]).startswith("# 04-12."))
+        run = {"TP2": NB04.RUN_TP2, "PP2": NB04.RUN_PP2}[mode]
+        cells[at - 1:at - 1] = [code(NB04.MODE_FUNCTIONS), code(run)]
+    if session == "INTERACTIVE_PLAYGROUND":
+        edits["# 04-14."] = [('SESSION_MODE == "INTERACTIVE_PLAYGROUND" and not (STOP_CONNECTOR_NOW or NO_PROMPT_TEST)\n'
+                              '        and live.playground_verdict(globals().get("REQUIRED_DISTINCT_JOBS", 2))[0] != "PLAYGROUND_PASS"):',
+                              'SESSION_MODE == "INTERACTIVE_PLAYGROUND" and not STOP_CONNECTOR_NOW):'),
+                             ("send prompts, re-run 04-13, then set STOP_CONNECTOR_NOW = True here.", "the runtime is serving; set STOP_CONNECTOR_NOW = True here to stop it.")]
+    if health:
+        edits["# 04-15."] = [('"server_shutdown": S(f"{globals().get(\'LIVE_KEY\')}.shutdown")}',
+                              '"server_shutdown": S(f"{globals().get(\'LIVE_KEY\')}.shutdown"), "independent_health": S("live_health")}')]
+    for prefix, replacements in edits.items():
+        c = next(c for c in cells if c["cell_type"] == "code" and "".join(c["source"]).startswith(prefix))
+        text = "".join(c["source"])
+        for old, new in replacements:
+            assert old in text, f"notebook 04 cell changed: {old!r} not found"
+            text = text.replace(old, new)
+        c["source"] = text.splitlines(keepends=True)
+    if health:
+        at = next(i for i, c in enumerate(cells) if "".join(c["source"]).startswith("## 04-13."))
+        cells[at:at] = [md("## 06-H. Independent live health check"), code(NB06.HEALTH)]
+    return cells
+
+
+def nb_06() -> list[dict]:
+    return _live_variant(NB06.INTRO_06, "TP1", "FINITE_ACCEPTANCE", 40, health=True)
+
+
+def nb_07() -> list[dict]:
+    return _live_variant(NB06.INTRO_07, "PP2", "INTERACTIVE_PLAYGROUND", 120, health=True)
+
+
 def notebook(cells: list[dict]) -> dict:
     return {"cells": cells, "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
                                          "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 5}
@@ -405,12 +494,13 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--rev", required=True, help="40-hex enigma commit pinned by notebooks 01-03 (pushed to GitHub)")
     ap.add_argument("--nb04-rev", required=True, help="40-hex enigma commit pinned by notebook 04 (pushed to GitHub)")
+    ap.add_argument("--followup-rev", required=True, help="40-hex enigma commit pinned by notebooks 05-07")
     a = ap.parse_args()
-    if not all(re.fullmatch(r"[0-9a-f]{40}", r) for r in (a.rev, a.nb04_rev)):
-        raise SystemExit("--rev and --nb04-rev must be full 40-hex commits")
+    if not all(re.fullmatch(r"[0-9a-f]{40}", r) for r in (a.rev, a.nb04_rev, a.followup_rev)):
+        raise SystemExit("--rev, --nb04-rev and --followup-rev must be full 40-hex commits")
     OUT.mkdir(parents=True, exist_ok=True)
-    for name, build in ((N1, nb_01), (N2, nb_02), (N3, nb_03), (N4, nb_04)):
-        rev = a.nb04_rev if name == N4 else a.rev
+    for name, build in ((N1, nb_01), (N2, nb_02), (N3, nb_03), (N4, nb_04), (N5, nb_05), (N6, nb_06), (N7, nb_07)):
+        rev = a.nb04_rev if name == N4 else a.followup_rev if name in (N5, N6, N7) else a.rev
         cells = build()
         for c in cells:
             if c["cell_type"] == "code":
