@@ -65,6 +65,19 @@ test("a persisted runtime from another project is not resurrected; the live real
   await expect.poll(() => page.evaluate(() => localStorage.getItem("enigma.runtime"))).toBeNull();
 });
 
+test("a cleanly stopped runtime is not shown as online while its last heartbeat is still fresh; a silent one reads Disconnected", async ({ page }) => {
+  const { ws, def } = await seed(page);
+  const run = (status: string) => put(`workspaces/${ws}/runs/run-e2e`, { projectId: def, runtimeId: "c2b513fa-e2e-real", status, isMock: false, startedAt: new Date(), endedAt: null });
+  const card = page.locator('[data-runtime-id="c2b513fa-e2e-real"]').getByTestId("runtime-status");
+  await run("ended");
+  await page.evaluate(([p]) => localStorage.setItem("enigma.project", p), [def]);
+  await page.goto("/app/runtimes");
+  await expect(card).toHaveAttribute("data-status", "stopped");
+  await run("aborted");
+  await page.reload();
+  await expect(card).toHaveAttribute("data-status", "disconnected");
+});
+
 test("mobile: runtime cards with long ids and the console header never scroll horizontally", async ({ browser }) => {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await ctx.newPage();

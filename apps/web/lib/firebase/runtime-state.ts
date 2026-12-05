@@ -8,7 +8,7 @@
 export const ONLINE_S = 150;
 export const STALE_S = 600;
 
-export type RuntimeStatus = "online" | "stale" | "offline" | "never_connected" | "disabled";
+export type RuntimeStatus = "online" | "stale" | "stopped" | "disconnected" | "offline" | "never_connected" | "disabled";
 
 /** Firestore Timestamp (anything with toDate()), {seconds, nanoseconds}, Date or ISO string -> Date. Invalid or absent -> null. */
 export function toDate(v: unknown): Date | null {
@@ -23,19 +23,30 @@ export function toDate(v: unknown): Date | null {
   return d && Number.isFinite(d.getTime()) ? d : null;
 }
 
-export function runtimeStatus(d: Record<string, unknown>, now = Date.now()): { status: RuntimeStatus; heartbeat_age_s: number | null } {
+/**
+ * ``activeRun`` is the run document named by the runtime's activeRunId, when the caller could read it. A connector that stops cleanly marks
+ * that run "ended" but leaves its last heartbeat behind: without the run the runtime would look online for another ONLINE_S seconds.
+ *   stopped      - the run was closed by the connector itself (clean stop); no prompt can be claimed any more.
+ *   disconnected - the heartbeat has run out (or the run was aborted) although the connector never closed the run cleanly.
+ * Without the run document only the heartbeat is judged. Idle is not a state: it cannot be told from "online" without reading the jobs.
+ */
+export function runtimeStatus(d: Record<string, unknown>, now = Date.now(), activeRun?: { status?: unknown } | null):
+  { status: RuntimeStatus; heartbeat_age_s: number | null } {
   const hb = toDate(d.lastHeartbeatAt);
   const age = hb ? Math.round(Math.max((now - hb.getTime()) / 1000, 0) * 10) / 10 : null;
   if (d.disabled === true) return { status: "disabled", heartbeat_age_s: age };
   // A runtime that registered once but has no readable heartbeat is OFFLINE, never "never connected": that label only means "no connector ever ran".
   if (age == null) return { status: toDate(d.registeredAt) ? "offline" : "never_connected", heartbeat_age_s: null };
-  return { status: age <= ONLINE_S ? "online" : age <= STALE_S ? "stale" : "offline", heartbeat_age_s: age };
+  const beat: RuntimeStatus = age <= ONLINE_S ? "online" : age <= STALE_S ? "stale" : "offline";
+  if (activeRun?.status === "ended") return { status: "stopped", heartbeat_age_s: age };
+  if (activeRun?.status === "aborted" || (activeRun?.status === "active" && beat === "offline")) return { status: "disconnected", heartbeat_age_s: age };
+  return { status: beat, heartbeat_age_s: age };
 }
 
 export const isLiveStatus = (s: RuntimeStatus | null | undefined) => s === "online" || s === "stale";
 
 type Pickable = { id: string; status: RuntimeStatus; is_mock: boolean };
-const RANK: Record<RuntimeStatus, number> = { online: 0, stale: 1, offline: 2, never_connected: 3, disabled: 4 };
+const RANK: Record<RuntimeStatus, number> = { online: 0, stale: 1, disconnected: 2, stopped: 2, offline: 2, never_connected: 3, disabled: 4 };
 
 /**
  * The runtime the console shows. The DOCUMENT ID is authoritative: a persisted id is honoured only if it is in this project's list (names are not
@@ -79,7 +90,7 @@ export function staleRunReason(run: { id: string; runtime_id: string; status: st
   const rt = runtimes.find((r) => r.id === run.runtime_id);
   if (!rt) return null;
   if (rt.active_run_id !== run.id) return "superseded by a later session";
-  return rt.status === "offline" || rt.status === "never_connected" ? "runtime offline, run never closed" : null;
+  return rt.status === "offline" || rt.status === "disconnected" || rt.status === "never_connected" ? "runtime offline, run never closed" : null;
 }
 
 /** Physical GPU indices the connector declared for the model server; null when it declared none (detected devices are not assumed to be used). */

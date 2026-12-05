@@ -86,3 +86,15 @@ test("assigned GPUs are only what the connector declared", () => {
   assert.equal(assignedGpus({ parallelism: { assigned_gpus: ["0"] } }), null);
   assert.equal(assignedGpus(undefined), null);
 });
+
+test("the active run tells a clean stop from a disconnect; a recent heartbeat never keeps a stopped runtime online", () => {
+  const fresh = { lastHeartbeatAt: ts("2026-11-30T20:19:30Z") };
+  const dead = { lastHeartbeatAt: ts("2026-11-30T19:00:00Z") };
+  assert.equal(runtimeStatus(fresh, NOW, { status: "ended" }).status, "stopped");
+  assert.equal(runtimeStatus(dead, NOW, { status: "ended" }).status, "stopped");
+  assert.equal(runtimeStatus(fresh, NOW, { status: "active" }).status, "online");
+  assert.equal(runtimeStatus(dead, NOW, { status: "active" }).status, "disconnected");
+  assert.equal(runtimeStatus(fresh, NOW, { status: "aborted" }).status, "disconnected");
+  assert.equal(runtimeStatus(dead, NOW, null).status, "offline");
+  assert.equal(runtimeStatus({ ...fresh, disabled: true }, NOW, { status: "ended" }).status, "disabled");
+});
