@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { AlertTriangle, Ban, CheckCircle2, CircleSlash, ExternalLink, FlaskConical, Loader2, WifiOff } from "lucide-react";
+import { AlertTriangle, Ban, CheckCircle2, CircleSlash, CircleStop, Unplug, ExternalLink, FlaskConical, Loader2, WifiOff } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -13,6 +13,8 @@ import { freshnessKind } from "@/lib/firebase/runtime-state";
 const RT: Record<RuntimeStatus, { label: string; cls: string; Icon: typeof CheckCircle2 }> = {
   online: { label: "Online", cls: "border-ok/40 text-ok", Icon: CheckCircle2 },
   stale: { label: "Stale", cls: "border-warn/50 text-warn", Icon: AlertTriangle },
+  stopped: { label: "Stopped", cls: "border-border text-muted-foreground", Icon: CircleStop },
+  disconnected: { label: "Disconnected", cls: "border-bad/50 text-bad", Icon: Unplug },
   offline: { label: "Offline", cls: "border-bad/50 text-bad", Icon: WifiOff },
   never_connected: { label: "Never connected", cls: "border-border text-muted-foreground", Icon: CircleSlash },
   disabled: { label: "Disabled", cls: "border-border text-muted-foreground", Icon: Ban },

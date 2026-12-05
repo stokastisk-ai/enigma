@@ -64,21 +64,30 @@ async function myWorkspaces(): Promise<{ id: string; name: string; slug: string;
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function rtView(id: string, d: DocumentData, ws: string | null = null) {
+function rtView(id: string, d: DocumentData, ws: string | null = null, run: DocumentData | null = null) {
   return { id, name: d.name, project_id: d.projectId, workspace_id: ws, is_mock: d.isMock === true, registered_at: iso(d.registeredAt), active_run_id: d.activeRunId ?? null, served_model: d.servedModel ?? null, tp: d.tp ?? null, pp: d.pp ?? null,
     max_model_len: d.maxModelLen ?? null, capabilities: d.capabilities ?? {}, binary_identity_reported: d.binaryIdentity ?? {},
-    last_heartbeat_at: iso(d.lastHeartbeatAt), disabled: d.disabled === true, ...runtimeStatus(d) };
+    last_heartbeat_at: iso(d.lastHeartbeatAt), disabled: d.disabled === true, ...runtimeStatus(d, Date.now(), run) };
+}
+/** The run named by activeRunId (one listener per runtime). Unreadable or absent -> null: the heartbeat alone is then judged. */
+async function activeRun(ws: string, d: DocumentData): Promise<DocumentData | null> {
+  if (typeof d.activeRunId !== "string" || !d.activeRunId) return null;
+  const s = await liveDoc(`run:${ws}:${d.activeRunId}`, `workspaces/${ws}/runs/${d.activeRunId}`).catch(() => null);
+  return s?.exists() ? s.data()! : null;
+}
+async function rtViews(rows: QueryDocumentSnapshot<DocumentData>[], ws: string) {
+  return Promise.all(rows.filter((r) => r.get("disabled") !== true).map(async (r) => rtView(r.id, r.data(), ws, await activeRun(ws, r.data()))));
 }
 async function runtimesOf(ws: string, project: string) {
   const rows = await liveDocs(`rts:${ws}:${project}`, query(collection(db(), `workspaces/${ws}/runtimes`), where("projectId", "==", project)));
   rows.forEach((r) => remember("runtimes", r.id, ws));
-  return rows.filter((r) => r.get("disabled") !== true).map((r) => rtView(r.id, r.data(), ws));
+  return rtViews(rows, ws);
 }
 /** Every runtime of the workspace (all projects). Lets the console say "your runtime is online in project X" instead of "never connected". */
 async function workspaceRuntimes(ws: string) {
   const rows = await liveDocs(`wsrts:${ws}`, query(collection(db(), `workspaces/${ws}/runtimes`)));
   rows.forEach((r) => remember("runtimes", r.id, ws));
-  return rows.filter((r) => r.get("disabled") !== true).map((r) => rtView(r.id, r.data(), ws));
+  return rtViews(rows, ws);
 }
 
 /** Any Firestore/SDK error -> a categorised RouteError with a short message and bounded, sanitised technical details (never a raw URL dump). */
@@ -338,7 +347,7 @@ async function submitJob(ws: string, conv: string, body: Record<string, unknown>
   const rt = await getDoc(doc(db(), `workspaces/${ws}/runtimes/${runtimeId}`));
   const convDoc = await getDoc(doc(db(), `workspaces/${ws}/conversations/${conv}`));
   if (!rt.exists() || !convDoc.exists() || rt.get("projectId") !== convDoc.get("projectId") || rt.get("disabled")) throw new RouteError(404, "runtime_not_found", "runtime not found", { category: "runtime_not_found" });
-  const st = runtimeStatus(rt.data()).status;
+  const st = runtimeStatus(rt.data(), Date.now(), await activeRun(ws, rt.data())).status;
   if (st !== "online" && st !== "stale") throw new RouteError(409, "runtime_offline", `runtime is ${st.replace("_", " ")}`, { runtime_status: st, category: "runtime_offline" });
   const maxLen = Number(rt.get("maxModelLen") ?? 2048);
   if (maxTokens >= maxLen / 2) throw new RouteError(422, "max_tokens_too_large", `max_tokens must be below half the context window (${maxLen})`);
@@ -398,5 +407,6 @@ async function jobView(ws: string, job: string, afterSeq: number) {
   const result = d.result ? { ...d.result, text_sha256: d.result.textSha256 } : null;
   return { job_id: job, status: d.status, conversation_id: d.conversationId, runtime_id: d.runtimeId, attempt: d.attempt, created_at: iso(d.createdAt),
     first_token_at: iso(d.firstTokenAt), finished_at: iso(d.finishedAt), error_code: d.errorCode ?? null, error_message: d.errorMessage ?? null, result,
-    assistant_message_id: d.assistantMessageId ?? null, last_event_seq: d.lastEventSeq, events, runtime_status: rt?.exists() ? runtimeStatus(rt.data()!).status : null };
+    assistant_message_id: d.assistantMessageId ?? null, last_event_seq: d.lastEventSeq, events,
+    runtime_status: rt?.exists() ? runtimeStatus(rt.data()!, Date.now(), await activeRun(ws, rt.data()!)).status : null };
 }

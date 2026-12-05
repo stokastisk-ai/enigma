@@ -47,7 +47,8 @@ export default function Playground() {
   // Prompts are accepted for online and stale runtimes only (a stale prompt is bounded by the 600 s job deadline; see runtime-state.ts).
   const offline = !rt || (rt.status !== "online" && rt.status !== "stale");
   const reason = !rt ? "Add a runtime first." : rt.status === "never_connected" ? `Runtime ${rt.name} (${shortId(rt.id)}) has never connected.`
-    : rt.status === "disabled" ? "This runtime is disabled." : `Runtime ${rt.name} (${shortId(rt.id)}) is offline.`;
+    : rt.status === "disabled" ? "This runtime is disabled." : rt.status === "stopped" ? `Runtime ${rt.name} (${shortId(rt.id)}) was stopped by its connector.`
+    : rt.status === "disconnected" ? `Runtime ${rt.name} (${shortId(rt.id)}) disconnected without closing its session.` : `Runtime ${rt.name} (${shortId(rt.id)}) is offline.`;
   const lastMeasured: Measured | undefined = useMemo(() => {
     if (chat.live?.result) return chat.live.result;
     return [...chat.messages].reverse().find((m) => m.role === "assistant" && m.meta.measured)?.meta.measured;

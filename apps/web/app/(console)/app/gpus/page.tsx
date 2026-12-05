@@ -15,6 +15,7 @@ const PANELS: { field: keyof GpuPoint; title: string; unit: string; domain?: [nu
   { field: "power_w", title: "Power draw", unit: "W" },
   { field: "sm_clock_mhz", title: "SM clock", unit: "MHz" },
   { field: "pcie_rx_kib_s", title: "PCIe receive", unit: "KiB/s" },
+  { field: "pcie_tx_kib_s", title: "PCIe transmit", unit: "KiB/s" },
 ];
 
 export default function Gpus() {
@@ -31,13 +32,14 @@ export default function Gpus() {
   return (
     <div className="flex flex-col gap-4">
       <StaleBanner updatedAt={g.updatedAt} error={g.error} />
-      <div className="flex flex-wrap items-center gap-2"><h1 className="text-lg font-semibold">GPUs</h1>{c.runtime.served_model ? <span className="min-w-0 break-all text-sm text-muted-foreground">{c.runtime.served_model}{c.runtime.tp ? ` · TP${c.runtime.tp}/PP${c.runtime.pp}` : ""}</span> : null}<ProvenanceBadge p={g.data?.provenance} />{g.data?.truncated ? <span className="text-xs text-warn">Showing the first 20,000 samples of this range.</span> : null}</div>
+      <div className="flex flex-wrap items-center gap-2"><h1 className="text-lg font-semibold">GPUs</h1>{c.runtime.served_model ? <span className="min-w-0 break-all text-sm text-muted-foreground">{c.runtime.served_model}{c.runtime.tp ? ` · TP${c.runtime.tp}/PP${c.runtime.pp}` : ""}{typeof c.runtime.capabilities.dtype === "string" ? ` · ${c.runtime.capabilities.dtype}` : " · precision not reported"}</span> : null}<ProvenanceBadge p={g.data?.provenance} />{g.data?.truncated ? <span className="text-xs text-warn">Showing the first 20,000 samples of this range.</span> : null}</div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" data-testid="gpu-cards">
         {latest.length === 0 ? <div className="sm:col-span-full"><EmptyState title="No GPU samples in this range">The connector has not uploaded GPU telemetry yet, or the range is older than the last upload.</EmptyState></div> : null}
         {latest.map(([idx, l]) => (
           <Card key={idx} size="sm" data-testid={`gpu-card-${idx}`}>
             <CardHeader className="flex-row items-center justify-between"><CardTitle>GPU {idx}</CardTitle><Freshness ageS={l.age_s} /></CardHeader>
             <CardContent className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm tabular">
+              <span className="text-muted-foreground">Sampled</span><span data-testid="gpu-sampled-at">{new Date(l.captured_at).toLocaleString(undefined, c.utc ? { timeZone: "UTC", timeZoneName: "short" } : undefined)}</span>
               <span className="text-muted-foreground">Utilisation</span><span>{fmt.pct(l.util_gpu_pct)}</span>
               <span className="text-muted-foreground">VRAM</span><span>{fmt.mib(l.mem_used_mib)} / {fmt.mib(l.mem_total_mib)}</span>
               <span className="text-muted-foreground">Temperature</span><span>{l.temp_c == null ? "N/A" : `${l.temp_c.toFixed(0)} °C`}</span>
