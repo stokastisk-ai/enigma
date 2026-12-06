@@ -127,4 +127,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Run the importable module, not this "__main__" copy: functions shipped to multi-GPU workers are pickled by module name, and a
+    # worker cannot look them up in another process's "__main__".
+    from enigma_connector import rankprobe
+    sys.exit(rankprobe.main())
