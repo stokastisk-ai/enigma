@@ -2,23 +2,32 @@
 scripts/build_kaggle_firebase_notebooks.py; the strings are notebook source). Standalone: no Enigma traffic and no secret."""
 
 INTRO = ("# 05. Stokastisk candidate 7rc1: Qwen2.5 regression on 2×T4 (finite, unattended)\n"
-         "Accelerator = **GPU T4 x2**, Internet **on**, **no secrets**. Run All in a new session; nothing needs editing.\n\n"
-         "The experimental candidate is derived in-session from the published build 5. The published checkpoints Qwen2.5-0.5B-Instruct "
-         "(TP=1, TP=2, PP=2), Qwen2.5-3B-Instruct (TP=2, PP=2) and Qwen2.5-Coder-7B-Instruct (TP=2, PP=2) run in FP16 at pinned revisions "
-         "through the OpenAI-compatible server: worker rank lines, streamed reply, vLLM token counter, schema-constrained output, shutdown "
-         "and GPU release. Each case is judged on its own. About 22 GB of public weights are downloaded to /tmp and deleted after use.\n\n"
+         "Accelerator = **GPU T4 x2**, Internet **on**, **no secrets**. **Run All** in a new session; no variable ever needs editing.\n\n"
+         "| Step | Layout | GPUs | Models (FP16) |\n|---|---|---|---|\n"
+         "| 1 | TP=1, PP=1 | one T4 | 0.5B, 3B (Coder-7B does not fit on one T4) |\n"
+         "| 2 | TP=2, PP=1 | two T4 | 0.5B, 3B, Coder-7B |\n"
+         "| 3 | TP=1, PP=2 | two T4 | 0.5B, 3B, Coder-7B |\n"
+         "| 4 | TP=2, PP=2 | needs four | capability gate only |\n\n"
+         "To run one step only, run every cell above Step 1, then that step's cell, then the last section. Each case checks the serving "
+         "workers' own rank evidence and GPU placement, a streamed reply, the vLLM token counter, schema-constrained output, shutdown and "
+         "GPU release, and is judged on its own. About 22 GB of public weights are downloaded to /tmp (not to the 20 GB output directory) "
+         "and deleted at the end.\n\n"
          "The session installs build 5's pins, which downgrades `pydantic-settings` 2.16.3 → 2.16.2 (2.16.3 is a security release). "
-         "Use it only in a disposable session.\n\nA verdict applies only to its own case. The last cells always export an evidence ZIP.")
+         "Use it only in a disposable session.")
 
-CONFIG = r'''# 05-0. Fixed automatic policy: Run All, no edits.
+CONFIG = r'''# 05-0. Fixed policy: Run All, no edits.
 SELECTED_MODES = "ALL_SEQUENTIAL"
 SDK_ARTIFACT = "candidate-7rc1"
 ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = True      # disposable acceptance session only (see the introduction)
 MAX_MODEL_LEN, GPU_MEMORY_UTILIZATION, PORT = 2048, 0.88, 8000      # the settings of the build-3 evidence (notebooks 18 and 19)
-CASES = (("qwen25-0.5b", "Qwen/Qwen2.5-0.5B-Instruct", "7ae557604adf67be50417f59c2c2f167def9a775", ((1, 1), (2, 1), (1, 2))),
-         ("qwen25-3b", "Qwen/Qwen2.5-3B-Instruct", "aa8e72537993ba99e69dfaafa59ed015b17504d1", ((2, 1), (1, 2))),
-         ("qwen25-coder-7b", "Qwen/Qwen2.5-Coder-7B-Instruct", "c03e6d358207e414f1eca0bb1891e29f1db0e242", ((2, 1), (1, 2))))
-mark("config", sdk_artifact=SDK_ARTIFACT, cases=[c[0] for c in CASES])
+MODELS = {"qwen25-0.5b": ("Qwen/Qwen2.5-0.5B-Instruct", "7ae557604adf67be50417f59c2c2f167def9a775"),
+          "qwen25-3b": ("Qwen/Qwen2.5-3B-Instruct", "aa8e72537993ba99e69dfaafa59ed015b17504d1"),
+          "qwen25-coder-7b": ("Qwen/Qwen2.5-Coder-7B-Instruct", "c03e6d358207e414f1eca0bb1891e29f1db0e242")}
+STEPS = {"TP1": ("qwen25-0.5b", "qwen25-3b"),
+         "TP2": ("qwen25-0.5b", "qwen25-3b", "qwen25-coder-7b"),
+         "PP2": ("qwen25-0.5b", "qwen25-3b", "qwen25-coder-7b")}
+TOO_LARGE = {"qwen25-coder-7b.TP1": "not attempted: about 14 GiB of FP16 weights exceed the 0.88 x 15360 MiB engine budget of one T4"}
+mark("config", sdk_artifact=SDK_ARTIFACT, steps=STEPS)
 '''
 
 PREPARE = r'''# 05-4. Server helpers and an NCCL preflight in its own processes.
@@ -55,9 +64,9 @@ def structured_reply(base_url, model):
 CASE_RESULTS = {}
 
 
-def run_case(label, model_id, model_dir, tp, pp):
-    m = parallel.MODES["TP2" if tp == 2 else "PP2" if pp == 2 else "TP1"]
-    key = f"{label}.{m.key}"
+def run_case(label, model_id, model_dir, mode):
+    m = parallel.MODES[mode]
+    tp, pp, key = m.tp, m.pp, f"{label}.{mode}"
     res = CASE_RESULTS[key] = {"model": model_id, "tp": tp, "pp": pp, "dtype": "float16"}
     layers = {x: "NOT_TESTED" for x in ("serving", "streaming", "structured_output", "shutdown")}
     if m.world_size > 1 and RESULTS["nccl"]["status"] != "PASS":
@@ -73,15 +82,21 @@ def run_case(label, model_id, model_dir, tp, pp):
         srv.start()
         srv.wait_ready(timeout=1200)
         res["cold_start_s"] = round(time.monotonic() - t, 1)
-        log = parallel.parse_server_log(open(srv.log_path, errors="replace").read())
         before = serving.fetch_metrics(srv.base_url)
         one = bench.timed_request(srv.base_url, model_id, "Count from one to twenty in words.", max_tokens=96)
-        time.sleep(2.5)
-        after = serving.fetch_metrics(srv.base_url)
-        counter = next((k for k in after if k.startswith("vllm:generation_tokens")), None)
-        delta = 0 if counter is None else after[counter] - before.get(counter, 0)
+        delta = 0
+        for _ in range(6):                                                     # the counter is flushed shortly after the reply
+            time.sleep(2.5)
+            after = serving.fetch_metrics(srv.base_url)
+            delta = sum(after[k] - before.get(k, 0) for k in after if k.startswith("vllm:generation_tokens") and not k.endswith("_created"))
+            if delta > 0:
+                break
+        log = parallel.parse_server_log(open(srv.log_path, errors="replace").read())
         res.update(request=one, generated_token_counter_delta=delta, server_log=log, gpu=bench.nvidia_smi_rows())
         bad = parallel.verify_server_ranks(m, log) + ([] if one["text_chars"] else ["empty reply"]) + ([] if delta > 0 else ["token counter did not rise"])
+        if m.world_size > 1:
+            res["gpu_processes"] = parallel.gpu_processes()
+            bad += parallel.verify_server_gpus(m, log, res["gpu_processes"], [GPUS[i][1] for i in m.gpus])
         layers["serving"] = "FAIL" if bad else "PASS"
         layers["streaming"] = "PASS" if one["chunks"] > 1 else "FAIL"
         problems += bad
@@ -105,36 +120,74 @@ def run_case(label, model_id, model_dir, tp, pp):
     record(key, overall, "; ".join(problems) or f"{layers}", layers=layers)
     pathlib.Path(f"{ATTEMPT_DIR}/{key}-result.json").write_text(redact(json.dumps(res, indent=1, default=str)))
     if held:
-        raise DiagnosticStop(f"{key}: GPU resources were not released ({held}). Start a new session; run 05-6 to export evidence.")
+        raise DiagnosticStop(f"{key}: GPU resources were not released ({held}). Start a new session; run the last section to export evidence.")
 '''
 
-RUN = r'''# 05-5. All cases, one model on disk at a time.
+STEP_HELPERS = r'''# 05-5. One step = one parallel layout over its models. Weights are downloaded once, kept in /tmp and reused by later steps.
 require("sdk_artifact", "nccl")
 from huggingface_hub import snapshot_download
-for label, model_id, revision, layouts in CASES:
-    model_dir = f"/tmp/enigma-hf/{label}-{revision[:12]}"                  # outside /kaggle/working: weights are never notebook output or evidence
+DOWNLOADED = {}
+
+
+def model_dir(label):
+    model_id, revision = MODELS[label]
+    if label not in DOWNLOADED:
+        path = f"/tmp/enigma-hf/{label}-{revision[:12]}"                   # outside /kaggle/working: weights are never notebook output or evidence
+        snapshot_download(model_id, revision=revision, local_dir=path, token=False, allow_patterns=["*.json", "*.safetensors", "*.txt", "*.model"])
+        mark("model_downloaded", model=model_id, revision=revision, tmp_free_gib=round(shutil.disk_usage("/tmp").free / 2**30, 1))
+        DOWNLOADED[label] = path
+    return DOWNLOADED[label]
+
+
+def checkpoint(stage):
     try:
-        snapshot_download(model_id, revision=revision, local_dir=model_dir, token=False, allow_patterns=["*.json", "*.safetensors", "*.txt", "*.model"])
-        mark("model_downloaded", model=model_id, revision=revision)
-    except Exception as e:                                                  # noqa: BLE001
-        for tp, pp in layouts:
-            record(f"{label}.{'TP2' if tp == 2 else 'PP2' if pp == 2 else 'TP1'}", "BLOCKED_BY_PREREQUISITE", f"download failed: {type(e).__name__}")
-        continue
-    for tp, pp in layouts:
-        run_case(label, model_id, model_dir, tp, pp)
-    shutil.rmtree(model_dir, ignore_errors=True)
+        from enigma_connector import evidencepack
+        evidencepack.build(ATTEMPT_DIR, f"/kaggle/working/{NOTEBOOK}-{ATTEMPT}-checkpoint.zip", {"attempt": ATTEMPT, "stage": stage, "results": RESULTS})
+    except Exception as e:                                                  # noqa: BLE001 - a checkpoint must not change a verdict
+        print(f"checkpoint after {stage} failed: {type(e).__name__}", flush=True)
+
+
+def run_step(mode):
+    for label in STEPS[mode]:
+        try:
+            path = model_dir(label)
+        except Exception as e:                                              # noqa: BLE001
+            record(f"{label}.{mode}", "BLOCKED_BY_PREREQUISITE", f"download failed: {type(e).__name__}")
+            continue
+        run_case(label, MODELS[label][0], path, mode)
+    checkpoint(mode)
+    for label in STEPS[mode]:
+        print(f"{label}.{mode}: {RESULTS.get(f'{label}.{mode}', {}).get('status', 'NOT_TESTED')}")
+'''
+
+STEP_TP1 = r'''# Step 1. TP=1, PP=1: one T4.
+run_step("TP1")
+for key, why in TOO_LARGE.items():
+    record(key, "BLOCKED_INSUFFICIENT_MEMORY", why)
+'''
+STEP_TP2 = r'''# Step 2. TP=2, PP=1: both T4s hold a shard of every layer.
+run_step("TP2")
+'''
+STEP_PP2 = r'''# Step 3. TP=1, PP=2 (experimental): each T4 holds a distinct set of layers.
+run_step("PP2")
+'''
+STEP_COMBINED = r'''# Step 4. TP=2 with PP=2: capability gate only, decided before any CUDA allocation. Nothing is started or reduced.
+state, why = parallel.gate(parallel.MODES["TP2_PP2"], len(GPUS), 2)
+record("TP2_PP2", state if state != "RUNNABLE" else "NOT_TESTED", why)
 '''
 
 OVERALL = r'''# 05-6. Verdicts and evidence (run even after a failure). Unexecuted cases are NOT_TESTED, never PASS.
-_keys = [f"{label}.{'TP2' if tp == 2 else 'PP2' if pp == 2 else 'TP1'}" for label, _, _, layouts in CASES for tp, pp in layouts]
+_keys = [f"{label}.{mode}" for mode, labels in STEPS.items() for label in labels] + list(TOO_LARGE)
 S = lambda k: RESULTS.get(k, {}).get("status", "NOT_TESTED")                                      # noqa: E731
 MATRIX = {"wheel_build5": "PASS" if S("wheel_verified") == S("install") == "PASS" else S("install"),
           "sdk_artifact": {**(globals().get("SDK") or {}), "installed": S("sdk_artifact")}, "nccl_preflight": S("nccl"),
-          "cases": {k: {"overall": S(k), **RESULTS.get(k, {}).get("layers", {})} for k in _keys}}
+          "cases": {k: {"overall": S(k), **RESULTS.get(k, {}).get("layers", {})} for k in _keys}, "TP2_PP2": S("TP2_PP2")}
 SUMMARY = {"notebook": NOTEBOOK, "attempt": ATTEMPT, "connector_revision": globals().get("CONNECTOR_REV"), "wheel_sha256": globals().get("WHEEL_SHA256"),
            "sdk": globals().get("SDK"), "nccl": globals().get("NCCL_REPORT"), "cases": globals().get("CASE_RESULTS"), "matrix": MATRIX, "results": RESULTS}
 pathlib.Path(f"{ATTEMPT_DIR}/verdicts.json").write_text(redact(json.dumps({"matrix": MATRIX, "results": RESULTS}, indent=1, default=str)))
 print(json.dumps(MATRIX, indent=1), flush=True)
+for _path in globals().get("DOWNLOADED", {}).values():
+    shutil.rmtree(_path, ignore_errors=True)
 try:
     from enigma_connector import evidencepack
     info = evidencepack.build(ATTEMPT_DIR, f"/kaggle/working/{NOTEBOOK}-{ATTEMPT}-evidence.zip", SUMMARY)
