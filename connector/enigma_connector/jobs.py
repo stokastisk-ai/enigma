@@ -17,7 +17,7 @@ from typing import Any, Callable, Iterator, Protocol
 
 from .config import Config
 from .http import ApiClient, ApiError, AuthError, Transient
-from .sse import USAGE_SOURCE, FinishReason, TokenUsage, alternating_turns, stream_chat_with_usage
+from .sse import USAGE_SOURCE, TokenUsage, alternating_turns, stream_chat_with_usage
 
 log = logging.getLogger("enigma.jobs")
 MAX_EVENTS_PER_REQUEST = 64
@@ -26,9 +26,9 @@ COMPLETE_RETRY_DELAYS_S = (0.5, 1.0, 2.0, 4.0)       # /complete is idempotent (
 
 
 class StreamingLlm(Protocol):
-    """Yields content deltas (``str``), then optionally the server's :class:`FinishReason` and :class:`TokenUsage`."""
+    """Yields content deltas (``str``) and optionally one final :class:`TokenUsage` reported by the server."""
 
-    def stream(self, messages: list[dict], *, max_tokens: int, temperature: float, model: str | None) -> Iterator[str | FinishReason | TokenUsage]: ...
+    def stream(self, messages: list[dict], *, max_tokens: int, temperature: float, model: str | None) -> Iterator[str | TokenUsage]: ...
 
 
 class StokastiskLlm:
@@ -112,8 +112,7 @@ class JobExecutor:
                     for delta in gen:
                         if stop.is_set():
                             break
-                        kind = "usage" if isinstance(delta, TokenUsage) else "finish" if isinstance(delta, FinishReason) else "delta"
-                        q.put((kind, delta, self.mono()))
+                        q.put(("usage" if isinstance(delta, TokenUsage) else "delta", delta, self.mono()))
                 finally:
                     close = getattr(gen, "close", None)
                     if close:
@@ -128,7 +127,6 @@ class JobExecutor:
         pending: list[str] = []
         chunks = 0
         usage: TokenUsage | None = None
-        finish: FinishReason | None = None
         t_first: float | None = None
         last_flush = last_send = t_start
         first_flushed = False
@@ -177,8 +175,6 @@ class JobExecutor:
                     chunks += 1
                 elif kind == "usage":
                     usage = val
-                elif kind == "finish":
-                    finish = val
                 elif kind == "error":
                     failure = val
                     done = True
@@ -222,8 +218,6 @@ class JobExecutor:
             if usage is not None:                       # server-reported for THIS request; absent stays "not reported"
                 result.update(prompt_tokens=usage.prompt_tokens, completion_tokens=usage.completion_tokens, total_tokens=usage.total_tokens,
                               token_usage_source=USAGE_SOURCE)
-            if finish is not None:                      # absent stays unknown
-                result["finish_reason"] = finish.value
             if self.cfg.assigned_gpus:
                 result["gpus"] = list(self.cfg.assigned_gpus)
             result = {k: v for k, v in result.items() if v is not None}

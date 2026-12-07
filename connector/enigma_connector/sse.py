@@ -1,9 +1,8 @@
 """Streaming chat against the LOCAL OpenAI-compatible server, keeping the server's own token accounting.
 
-``stokastisk.serving.stream_chat`` (the frozen SDK) yields content deltas only and cannot read the final ``usage`` chunk that
+``stokastisk.serving.stream_chat`` (frozen build-5 SDK) yields content deltas only and cannot read the final ``usage`` chunk that
 ``stream_options.include_usage`` adds (that chunk has ``choices: []``). This reader requests it and yields every content delta as ``str``,
-followed by at most one :class:`FinishReason` and at most one
-:class:`TokenUsage` once the stream ends with ``[DONE]``. Token counts come ONLY from that server-reported object:
+followed by at most one :class:`TokenUsage` once the stream ends with ``[DONE]``. Token counts come ONLY from that server-reported object:
 they are never derived from chunk counts or from server-wide counters. Error messages match what ``jobs.classify_error`` expects and never
 include an upstream body (it could echo prompt text)."""
 from __future__ import annotations
@@ -32,12 +31,6 @@ class TokenUsage:
     total_tokens: int
 
 
-@dataclass(frozen=True)
-class FinishReason:
-    """The server's own ``finish_reason`` for the first choice (``stop``, ``length``, ...). Never inferred."""
-    value: str
-
-
 def parse_usage(value: Any) -> TokenUsage | None:
     """A complete, self-consistent OpenAI ``usage`` object, else None (the counts then stay "not reported")."""
     if not isinstance(value, dict):
@@ -64,7 +57,7 @@ def alternating_turns(messages: list[dict]) -> list[dict]:
 
 
 def stream_chat_with_usage(base_url: str, model: str, messages: list[dict], *, max_tokens: int, temperature: float,
-                           timeout: float) -> Iterator[str | FinishReason | TokenUsage]:
+                           timeout: float) -> Iterator[str | TokenUsage]:
     body = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature, "stream": True,
             "stream_options": {"include_usage": True}}
     req = urllib.request.Request(base_url.rstrip("/") + "/v1/chat/completions", data=json.dumps(body).encode(),
@@ -77,7 +70,6 @@ def stream_chat_with_usage(base_url: str, model: str, messages: list[dict], *, m
     except (urllib.error.URLError, OSError):
         raise UpstreamError("could not reach the model server") from None
     usage: TokenUsage | None = None
-    finish: FinishReason | None = None
     with response:
         for raw in response:
             line = raw.decode("utf-8", "replace").strip()
@@ -85,8 +77,6 @@ def stream_chat_with_usage(base_url: str, model: str, messages: list[dict], *, m
                 continue
             payload = line[5:].strip()
             if payload == "[DONE]":                                            # the first terminal marker ends the stream
-                if finish is not None:
-                    yield finish
                 if usage is not None:
                     yield usage
                 return
@@ -107,9 +97,6 @@ def stream_chat_with_usage(base_url: str, model: str, messages: list[dict], *, m
             first = choices[0] if isinstance(choices, list) else None
             if not isinstance(first, dict):
                 raise UpstreamError("a stream event has malformed choices")
-            reason = first.get("finish_reason")
-            if isinstance(reason, str) and 0 < len(reason) <= 40:
-                finish = FinishReason(reason)
             delta = (first.get("delta") or {}).get("content")
             if isinstance(delta, str) and delta:
                 yield delta

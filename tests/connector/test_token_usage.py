@@ -10,7 +10,7 @@ import pytest
 from enigma_connector.config import Config, ConfigError
 from enigma_connector.jobs import JobExecutor, classify_error
 from enigma_connector.live import LiveConnector
-from enigma_connector.sse import USAGE_SOURCE, FinishReason, TokenUsage, UpstreamError, parse_usage, stream_chat_with_usage
+from enigma_connector.sse import USAGE_SOURCE, TokenUsage, UpstreamError, parse_usage, stream_chat_with_usage
 from enigma_connector.stage_runner import parallel_args
 
 USAGE = {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}
@@ -60,7 +60,7 @@ def test_usage_only_final_chunk_is_reported_once_after_the_text(server, monkeypa
 
 
 def test_usage_absent_stays_absent(server):
-    assert read(server, delta("a"), {"choices": [{"delta": {}, "finish_reason": "stop"}]}, "[DONE]") == ["a", FinishReason("stop")]
+    assert read(server, delta("a"), {"choices": [{"delta": {}, "finish_reason": "stop"}]}, "[DONE]") == ["a"]
 
 
 def test_first_terminal_marker_ends_the_stream_and_duplicates_do_not_double_report(server):
@@ -143,11 +143,6 @@ def test_job_result_carries_server_reported_tokens_with_provenance_and_does_not_
 def test_job_result_without_usage_reports_no_token_field_at_all():
     r = result_of(ListLlm("a", "b"))
     assert not {"prompt_tokens", "completion_tokens", "total_tokens", "token_usage_source"} & set(r)
-
-
-def test_finish_reason_reaches_the_job_result_only_when_the_server_sent_one():
-    assert result_of(ListLlm("a", FinishReason("length"), TokenUsage(11, 7, 18)))["finish_reason"] == "length"
-    assert "finish_reason" not in result_of(ListLlm("a"))
 
 
 def test_declared_parallel_layout_reaches_the_job_result():
