@@ -7,7 +7,7 @@ rules_version = '2';
 // which uses the owner's Google credentials and bypasses these rules by design.
 //
 // Identities:
-//   * human   = Firebase Auth user signed in with password / google.com / github.com, verified email, not a runtime identity.
+//   * human   = Firebase Auth user signed in with password / google.com / github.com, verified email, not on the runtime mail domain.
 //   * user    = human with an active /users/{uid} profile. Public self-service sign-up creates its own profile with fixed,
 //               low limits (1 workspace, 3 runtimes, 100 jobs/UTC day); the fields that grant anything are immutable to the user.
 //               Migrated / admin-created profiles may carry other limits. disabled=true (admin CLI) revokes access immediately.
@@ -32,12 +32,12 @@ service cloud.firestore {
       return r == 'owner' ? 4 : (r == 'admin' ? 3 : (r == 'member' ? 2 : (r == 'viewer' ? 1 : 0)));
     }
     // a person signing in for themselves (eligible to bootstrap a profile). Runtime identities are password users on the
-    // never-verified `runtimes.` mail domain AND are bound in /runtimeIdentities; either fact excludes them.
+    // never-verified `runtimes.` mail domain; both facts come from the signed token and either excludes them. A
+    // /runtimeIdentities document is written by a workspace admin, so it must not decide who may onboard.
     function isHuman() {
       return signedIn() && request.auth.token.email_verified == true && request.auth.token.email is string
         && request.auth.token.firebase.sign_in_provider in ['password', 'google.com', 'github.com']
-        && !request.auth.token.email.lower().matches('.*@runtimes[.].*')
-        && !exists(identPath(me()));
+        && !request.auth.token.email.lower().matches('.*@runtimes[.].*');
     }
     // UTC day number used by the daily job-admission cap
     function dayNo() { return math.floor(request.time.toMillis() / 86400000); }
@@ -115,8 +115,9 @@ service cloud.firestore {
       );
     }
 
+    // write-once uniqueness reservations: no client reads or lists them (create fails on a taken slug)
     match /slugs/{slug} {
-      allow read: if isUser();
+      allow read: if false;
       allow create: if isUser() && slug.matches('^[a-z0-9][a-z0-9-]{1,38}$')
         && keysOnly(request.resource.data, ['workspaceId'])
         && !exists(wsPath(request.resource.data.workspaceId))
@@ -127,7 +128,7 @@ service cloud.firestore {
     // ------------------------------------------------------------------ runtime identities
     match /runtimeIdentities/{rid} {
       allow read: if signedIn() && (me() == rid || hasRole(resource.data.workspaceId, 'admin'));
-      allow create: if hasRole(request.resource.data.workspaceId, 'admin') && rid != me()
+      allow create: if hasRole(request.resource.data.workspaceId, 'admin') && rid != me() && !exists(userPath(rid))
         && keysOnly(request.resource.data, ['workspaceId', 'projectId', 'runtimeId', 'isMock', 'label', 'createdBy', 'createdAt', 'expiresAt', 'revoked', 'revokedAt'])
         && request.resource.data.createdBy == me() && request.resource.data.createdAt == request.time
         && request.resource.data.revoked == false && request.resource.data.revokedAt == null

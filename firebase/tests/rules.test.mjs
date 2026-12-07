@@ -177,7 +177,24 @@ test("onboarding: an approved user creates a workspace atomically; slug squattin
   await assertFails(b2.commit());
 });
 
+test("slugs are write-once reservations: no client can read or list them, and a taken slug cannot be reused", async () => {
+  await assertSucceeds(onboardBatch(user(U.outsider), U.outsider, "wsOne", { slug: "taken-slug", owned: 2 }).commit());
+  for (const db of [user(U.outsider), user(U.owner), runtime(RT.a), anon()]) {
+    await assertFails(getDoc(doc(db, "slugs/taken-slug")));
+    await assertFails(getDocs(collection(db, "slugs")));
+  }
+  await assertFails(onboardBatch(user(U.owner), U.owner, "wsTwo", { slug: "taken-slug", owned: 2 }).commit());
+});
+
 // ------------------------------------------------------------------ runtime identities
+test("a binding written by an admin cannot block a person's onboarding or name an existing user", async () => {
+  const bind = (uid) => setDoc(doc(user(U.owner), `runtimeIdentities/${uid}`), { workspaceId: "wsA", projectId: "pA", runtimeId: "rtA", isMock: false, label: "x",
+    createdBy: U.owner, createdAt: serverTimestamp(), expiresAt: ts(now() + 86400e3), revoked: false, revokedAt: null });
+  await assertFails(bind(U.member));
+  await assertSucceeds(bind("uVictim"));
+  await assertSucceeds(setDoc(doc(human("uVictim"), "users/uVictim"), selfProfile("uVictim@example.test")));
+});
+
 test("only workspace admins bind runtime identities; revocation is one-way", async () => {
   const mk = (db, by) => setDoc(doc(db, "runtimeIdentities/newRt"), { workspaceId: "wsA", projectId: "pA", runtimeId: "rtA", isMock: false, label: "k2",
     createdBy: by, createdAt: serverTimestamp(), expiresAt: ts(now() + 30 * 86400e3), revoked: false, revokedAt: null });
@@ -424,10 +441,10 @@ test("sign-up: unverified, anonymous, custom-token and runtime identities cannot
   await assertFails(setDoc(doc(anon(), "users/anon"), selfProfile("anon@example.test")));
   await assertFails(setDoc(doc(human("uCustom", { provider: "custom" }), "users/uCustom"), selfProfile("uCustom@example.test")));
   await assertFails(setDoc(doc(human("uAnonProv", { provider: "anonymous" }), "users/uAnonProv"), selfProfile("uAnonProv@example.test")));
-  // a bound runtime identity, even with a (forged) verified email claim
-  await assertFails(setDoc(doc(human(RT.a, { email: "rt@example.test" }), `users/${RT.a}`), selfProfile("rt@example.test")));
-  // an unbound account on the runtime mail domain
+  // an account on the runtime mail domain, bound or not, verified or not
   const rtMail = "rt-1234-abcd@runtimes.demo-enigma.firebaseapp.com";
+  await assertFails(setDoc(doc(human(RT.a, { email: rtMail }), `users/${RT.a}`), selfProfile(rtMail)));
+  await assertFails(setDoc(doc(human(RT.a, { email: rtMail, verified: false }), `users/${RT.a}`), selfProfile(rtMail)));
   await assertFails(setDoc(doc(human("uRtMail", { email: rtMail }), "users/uRtMail"), selfProfile(rtMail)));
 });
 

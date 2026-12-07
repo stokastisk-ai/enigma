@@ -3,7 +3,7 @@
   "firebase_project": "engima-60fb0",
   "database": "(default)",
   "files": {
-    "firestore.rules": "44ee868f33fe33d268e1afda90190fee2d941023a5d2f83416eda0f9a2709a11",
+    "firestore.rules": "e3c84f6c76c3227a4b52cd9517bf90a5429d601945af2cbf04d6e30a8cde951d",
     "firestore.indexes.json": "5fccc0f2b4cc3b461063e105e5fe66cfc397c9abed7a917111ebb41e2fac5122"
   }
 }
