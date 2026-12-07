@@ -1,7 +1,7 @@
 """Software identity the connector reports at registration, taken ONLY from authoritative local evidence. Nothing is hard-coded.
 
 * stokastisk version: ``stokastisk.__version__`` / the installed distribution's metadata.
-* stokastisk build: the ``Build:`` tag in the installed wheel's own ``WHEEL`` file (the ``-5`` in ``stokastisk-0.1.0-5-cp313-...whl``).
+* stokastisk build: the ``Build:`` tag in the installed wheel's own ``WHEEL`` file (the ``-7`` in ``stokastisk-0.1.0-7-cp313-...whl``).
 * wheel SHA-256: pip's ``direct_url.json`` (PEP 610) records the hash pip VERIFIED when the wheel was installed from a ``...#sha256=`` URL. A plain
   index install records no hash, and then the field is simply omitted: the connector never computes or guesses one.
 * vLLM version: the running server's own ``GET /version`` (loopback only) when it answers; otherwise the installed ``vllm`` distribution's metadata.
