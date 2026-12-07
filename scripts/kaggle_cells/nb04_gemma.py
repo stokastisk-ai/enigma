@@ -381,14 +381,22 @@ def stop_verified(srv, name):
 
 
 def local_check(srv, m, name):
-    log = parallel.parse_server_log(open(srv.log_path, errors="replace").read())
-    problems = parallel.verify_server_ranks(m, log)
+    """Real inference first, then what the serving workers logged about themselves and which GPU each of their processes holds."""
     before = serving.fetch_metrics(srv.base_url)
     one = bench.timed_request(srv.base_url, MODEL_ID, "Count from one to ten in words.", max_tokens=64)
-    time.sleep(2.5)
-    after = serving.fetch_metrics(srv.base_url)
-    key = next((k for k in after if k.startswith("vllm:generation_tokens")), None)
-    delta = None if key is None else after[key] - before.get(key, 0)
+    delta = None
+    for _ in range(6):                                                         # the counter is flushed shortly after the reply
+        time.sleep(2.5)
+        after = serving.fetch_metrics(srv.base_url)
+        keys = [k for k in after if k.startswith("vllm:generation_tokens") and not k.endswith("_created")]
+        delta = sum(after[k] - before.get(k, 0) for k in keys) if keys else None
+        if (delta or 0) > 0:
+            break
+    log = parallel.parse_server_log(open(srv.log_path, errors="replace").read())
+    problems = parallel.verify_server_ranks(m, log)
+    if m.world_size > 1:
+        log["gpu_processes"] = parallel.gpu_processes()
+        problems += parallel.verify_server_gpus(m, log, log["gpu_processes"], [GPUS[i][1] for i in m.gpus])
     if not one["text_chars"]:
         problems.append("empty reply")
     if not (delta or 0) > 0:

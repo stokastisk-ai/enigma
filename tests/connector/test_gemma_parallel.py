@@ -292,6 +292,53 @@ def test_server_rank_lines_must_match_the_requested_layout():
     assert parallel.verify_server_ranks(M["TP2"], log) and parallel.verify_server_ranks(M["TP1"], log)
 
 
+def _vllm_0251(kind, roles=((0, 0), (1, 1))):
+    """Lines as in the Kaggle 2xT4 logs: rank 1 never logs "is assigned as"."""
+    lines = [f"(Worker pid={600 + r}) INFO 12-05 [parallel_state.py:1607] world_size=2 rank={r} local_rank={r} distributed_init_method=tcp://127.0.0.1:1 backend=nccl" for r in (0, 1)]
+    lines.append("(Worker pid=600) INFO 12-05 [parallel_state.py:1942] rank 0 in world size 2 is assigned as DP rank 0, PP rank 0, PCP rank 0, TP rank 0, EP rank N/A")
+    lines += [f"(Worker_{kind}{k} pid={600 + r}) INFO 12-05 [model_runner.py:281] Loading model from scratch..." for r, k in roles]
+    return "\n".join(lines)
+
+
+@pytest.mark.parametrize("kind, key, other", [("TP", "TP2", "PP2"), ("PP", "PP2", "TP2")])
+def test_ranks_vllm_logs_only_per_worker_are_accepted_for_exactly_that_layout(kind, key, other):
+    log = parallel.parse_server_log(_vllm_0251(kind))
+    assert parallel.verify_server_ranks(M[key], log) == []
+    assert parallel.verify_server_ranks(M[other], log) and parallel.verify_server_ranks(M["TP1"], log)
+
+
+@pytest.mark.parametrize("text", [
+    _vllm_0251("TP", roles=((0, 0),)),                                                   # rank 1 never named itself
+    _vllm_0251("TP", roles=((0, 0), (1, 0))),                                            # both claim TP rank 0
+    _vllm_0251("TP", roles=((0, 1), (1, 1))),                                            # rank 0 contradicts its own assignment line
+    _vllm_0251("TP", roles=((0, 0), (1, 1), (1, 0))),                                    # one process, two roles
+    _vllm_0251("TP").replace("pid=601", "pid=600"),                                      # one process reporting both ranks
+    "\n".join(l for l in _vllm_0251("TP").splitlines() if "rank=1 " not in l),            # no init line for rank 1
+    "prompt echo: " + _vllm_0251("TP").splitlines()[0],                                  # not a worker's own line
+])
+def test_incomplete_or_contradictory_worker_evidence_is_refused(text):
+    assert parallel.verify_server_ranks(M["TP2"], parallel.parse_server_log(text))
+
+
+def test_each_rank_process_must_hold_memory_on_its_own_assigned_gpu():
+    log, uuids = parallel.parse_server_log(_vllm_0251("TP")), ["GPU-a", "GPU-b"]
+    assert parallel.verify_server_gpus(M["TP2"], log, [(600, "GPU-a"), (601, "GPU-b")], uuids) == []
+    for processes in (None, [], [(600, "GPU-a"), (601, "GPU-a")], [(600, "GPU-b"), (601, "GPU-a")]):
+        assert parallel.verify_server_gpus(M["TP2"], log, processes, uuids), processes
+    assert parallel.verify_server_gpus(M["TP2"], log, [(600, "GPU-a"), (601, "GPU-a")], ["GPU-a", "GPU-a"])
+
+
+def test_rankprobe_run_as_a_module_hands_over_to_the_importable_copy(monkeypatch):
+    """Worker functions are pickled by module name; from "__main__" a multi-GPU worker could not look them up."""
+    import runpy
+    from enigma_connector import rankprobe
+    seen = []
+    monkeypatch.setattr(rankprobe, "main", lambda argv=None: seen.append(rankprobe.inspect_and_hook.__module__) or 0)
+    with pytest.raises(SystemExit) as stop:
+        runpy.run_module("enigma_connector.rankprobe", run_name="__main__")
+    assert stop.value.code == 0 and seen == ["enigma_connector.rankprobe"]
+
+
 def test_isolated_child_is_bounded_and_reports_signals(tmp_path):
     ok = parallel.run_isolated([sys.executable, "-c", "print('hi')"], dict(), str(tmp_path / "a.log"), 30)
     assert ok["returncode"] == 0 and not ok["timed_out"] and (tmp_path / "a.log").read_text().strip() == "hi"

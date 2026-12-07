@@ -14,8 +14,8 @@
 
   05_stokastisk_candidate_qwen25_regression_t4
                                                    GPU, standalone, unattended: Qwen2.5 end-to-end regression of the experimental 7rc1 candidate.
-  06_enigma_stokastisk_candidate_tp1_live_health   GPU: finite follow-up: TP=1 Playground plus an independent live health check.
-  07_enigma_stokastisk_interactive_playground      GPU: interactive serving session with an explicit shutdown switch (not an acceptance run).
+  06_enigma_stokastisk_candidate_tp1_live_health   GPU: per-layout steps (TP1, TP2, PP2): validation, Playground acceptance and independent live health.
+  07_enigma_stokastisk_interactive_playground      GPU: per-layout steps (TP1, TP2, PP2): validation, then timed interactive serving (not an acceptance run).
 
     python3.13 scripts/build_kaggle_firebase_notebooks.py --rev <pin 01-03> --nb04-rev <pin 04> --followup-rev <pin 05-07>
 
@@ -433,56 +433,56 @@ def nb_05() -> list[dict]:
         code(NB04.SDK),
         md("## 05-4. Server helpers and NCCL preflight"),
         code(NB05.PREPARE),
-        md("## 05-5. Qwen2.5 regression cases"),
-        code(NB05.RUN),
+        md("## 05-5. Step helpers"),
+        code(NB05.STEP_HELPERS),
+        md("## Step 1: TP=1, PP=1"),
+        code(NB05.STEP_TP1),
+        md("## Step 2: TP=2, PP=1"),
+        code(NB05.STEP_TP2),
+        md("## Step 3: TP=1, PP=2"),
+        code(NB05.STEP_PP2),
+        md("## Step 4: TP=2, PP=2 (capability gate)"),
+        code(NB05.STEP_COMBINED),
         md("## 05-6. Verdict matrix and evidence ZIP (run even after a failure)"),
         code(NB05.OVERALL),
     ]
 
 
-def _live_variant(intro: str, mode: str, session: str, minutes: int, *, health: bool) -> list[dict]:
-    """Notebook 04 reduced to ONE live mode: same gate, mode procedure, connector and shutdown cells."""
-    drop = ("# 04-8.", "# 04-9.", "# 04-10.", "# 04-11.")
-    cells = [c for c in nb_04() if not (c["cell_type"] == "code" and "".join(c["source"]).startswith(drop))]
-    cells = [c for c in cells if not (c["cell_type"] == "markdown" and "".join(c["source"]).startswith(("## 04-8.", "## 04-9.", "## 04-10.", "## 04-11.")))]
-    cells[0] = md(intro)
-    edits = {"# 04-0.": [('SELECTED_MODES = "ALL_SEQUENTIAL"', f'SELECTED_MODES = "{mode}"'), ('LIVE_MODE = "NONE"', f'LIVE_MODE = "{mode}"'),
-                         ('SESSION_MODE = "FINITE_ACCEPTANCE"', f'SESSION_MODE = "{session}"'), ("SESSION_MINUTES = 60", f"SESSION_MINUTES = {minutes}"),
-                         ("# 04-0. Configuration. The defaults are a finite automatic acceptance (Run All, no edits). Values are fixed for the whole attempt.",
-                          "# 04-0. Fixed automatic policy of this notebook: Run All, no edits.")]}
-    if mode != "TP1":
-        cells = [c for c in cells if not (c["cell_type"] == "code" and "".join(c["source"]).startswith("# 04-7. TP=1"))]
-        cells = [c for c in cells if not (c["cell_type"] == "markdown" and "".join(c["source"]).startswith("## 04-7."))]
-        at = next(i for i, c in enumerate(cells) if "".join(c["source"]).startswith("# 04-12."))
-        run = {"TP2": NB04.RUN_TP2, "PP2": NB04.RUN_PP2}[mode]
-        cells[at - 1:at - 1] = [code(NB04.MODE_FUNCTIONS), code(run)]
-    if session == "INTERACTIVE_PLAYGROUND":
-        edits["# 04-14."] = [('SESSION_MODE == "INTERACTIVE_PLAYGROUND" and not (STOP_CONNECTOR_NOW or NO_PROMPT_TEST)\n'
-                              '        and live.playground_verdict(globals().get("REQUIRED_DISTINCT_JOBS", 2))[0] != "PLAYGROUND_PASS"):',
-                              'SESSION_MODE == "INTERACTIVE_PLAYGROUND" and not STOP_CONNECTOR_NOW):'),
-                             ("send prompts, re-run 04-13, then set STOP_CONNECTOR_NOW = True here.", "the runtime is serving; set STOP_CONNECTOR_NOW = True here to stop it.")]
-    if health:
-        edits["# 04-15."] = [('"server_shutdown": S(f"{globals().get(\'LIVE_KEY\')}.shutdown")}',
-                              '"server_shutdown": S(f"{globals().get(\'LIVE_KEY\')}.shutdown"), "independent_health": S("live_health")}')]
-    for prefix, replacements in edits.items():
-        c = next(c for c in cells if c["cell_type"] == "code" and "".join(c["source"]).startswith(prefix))
-        text = "".join(c["source"])
-        for old, new in replacements:
-            assert old in text, f"notebook 04 cell changed: {old!r} not found"
-            text = text.replace(old, new)
-        c["source"] = text.splitlines(keepends=True)
-    if health:
-        at = next(i for i, c in enumerate(cells) if "".join(c["source"]).startswith("## 04-13."))
-        cells[at:at] = [md("## 06-H. Independent live health check"), code(NB06.HEALTH)]
+def _stepped_live(name: str, intro: str, config_extra: str) -> list[dict]:
+    """Notebook 04's setup, validation and evidence cells, with one validate cell and one live cell per layout."""
+    base = nb_04()
+    src = lambda c: "".join(c["source"])                                                  # noqa: E731
+    cut = next(i for i, c in enumerate(base) if src(c).startswith("## 04-7."))
+    setup = base[:cut]
+    setup[0] = md(intro)
+    setup[1] = code(prelude(name, "gpu", "firebase", False))
+    config = src(setup[2])
+    head = "# 04-0. Configuration. The defaults are a finite automatic acceptance (Run All, no edits). Values are fixed for the whole attempt."
+    assert head in config and "mark(\"config\"" in config
+    config = config.replace(head, "# 04-0. Fixed policy of this notebook: no edits.").replace('mark("config"', config_extra + 'mark("config"')
+    setup[2] = code(config)
+    cells = setup + [md("## Procedures: validation (04-7a) and live serving (04-12)"), code(NB04.MODE_FUNCTIONS), code(NB06.LIVE_HELPERS)]
+    for n, key, title in ((1, "TP1", "TP=1, PP=1"), (2, "TP2", "TP=2, PP=1"), (3, "PP2", "TP=1, PP=2")):
+        cells += [md(f"## Step {n}: {title}"), code(NB06.validate_cell(n, key)), code(NB06.live_cell(n, key))]
+    overall = NB04.OVERALL
+    a, b = overall.index('MATRIX["live"] = '), overall.index("SUMMARY = {")
+    overall = overall[:a] + 'MATRIX["live_by_mode"] = {k: globals().get("LIVE_BY_MODE", {}).get(k, {"overall": "NOT_TESTED"}) for k in ("TP1", "TP2", "PP2")}\n' + overall[b:]
+    assert '_root.glob("04_*/*")' in NB04.EMERGENCY
+    cells += [md("## Step 4: TP=2, PP=2 (capability gate)"), code(NB04.COMBINED.replace("notebook 04 does not run", "this notebook does not run")),
+              md("## 04-11. Comparison of the layouts measured in this session"), code(NB04.COMPARE),
+              md("## 04-14. Safety-net shutdown"), code(NB06.SHUTDOWN),
+              md("## 04-15. Verdict matrix and evidence ZIP (run even after a failure)"), code(overall),
+              md("## 04-16. Emergency export (independent; only if 04-15 could not run)"),
+              code(NB04.EMERGENCY.replace('_root.glob("04_*/*")', f'_root.glob("{name[:3]}*/*")'))]
     return cells
 
 
 def nb_06() -> list[dict]:
-    return _live_variant(NB06.INTRO_06, "TP1", "FINITE_ACCEPTANCE", 40, health=True)
+    return _stepped_live(N6, NB06.INTRO_06, NB06.CONFIG_EXTRA_06)
 
 
 def nb_07() -> list[dict]:
-    return _live_variant(NB06.INTRO_07, "PP2", "INTERACTIVE_PLAYGROUND", 120, health=True)
+    return _stepped_live(N7, NB06.INTRO_07, NB06.CONFIG_EXTRA_07)
 
 
 def notebook(cells: list[dict]) -> dict:

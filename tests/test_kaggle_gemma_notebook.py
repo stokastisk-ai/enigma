@@ -93,6 +93,17 @@ def fake_rank(pp, tp, m, uuid):
             "layer_calls": {str(x): 3 for x in layers}, "params": params, "param_dtypes": {"float32": 200}, "param_bytes": 800}
 
 
+def vllm_log(m):
+    """The shape vLLM 0.25.1 really logs: an assignment line for rank 0 only; other ranks appear as init line plus process name."""
+    kind = "PP" if m.pp > 1 else "TP"
+    lines = [f"(Worker pid={1000 + r}) INFO x [parallel_state.py:1607] world_size={m.world_size} rank={r} local_rank={r} distributed_init_method=tcp://127.0.0.1:1 backend=nccl"
+             for r in range(m.world_size)]
+    lines.append(f"(Worker pid=1000) INFO x rank 0 in world size {m.world_size} is assigned as DP rank 0, PP rank 0, PCP rank 0, TP rank 0, EP rank N/A")
+    if m.world_size > 1:
+        lines += [f"(Worker_{kind}{r} pid={1000 + r}) INFO x Loading model from scratch..." for r in range(m.world_size)]
+    return lines
+
+
 @pytest.fixture
 def kernel(tmp_path, monkeypatch):
     events: list[str] = []
@@ -107,9 +118,8 @@ def kernel(tmp_path, monkeypatch):
 
         def start(self):
             events.append(f"start {self.key}")
-            m = parallel.MODES[self.key]
-            lines = [f"rank {r} in world size {m.world_size} is assigned as DP rank 0, PP rank {r if m.pp > 1 else 0}, PCP rank 0, TP rank {r if m.tp > 1 else 0}"
-                     for r in range(m.world_size)]
+            m = parallel.MODES[self.key.removeprefix("live-")]
+            lines = vllm_log(m)
             if self.key in broken:
                 lines.append("triton.runtime.errors.OutOfResources: out of resource: shared memory, Required: 81920, Hardware limit: 65536")
                 lines.append("RuntimeError: Engine core initialization failed.")
@@ -131,6 +141,9 @@ def kernel(tmp_path, monkeypatch):
 
         def log_tail(self, n):
             return ""
+
+        def health(self):
+            return True
 
     class Unsupported(Exception):
         pass
@@ -170,6 +183,7 @@ def kernel(tmp_path, monkeypatch):
         return {"returncode": 0, "signal": None, "timed_out": False, "pgid": 1, "log": log}
 
     held: list[str] = []
+    monkeypatch.setattr(parallel, "gpu_processes", lambda *a, **k: [(1000, "GPU-0"), (1001, "GPU-1")])
     monkeypatch.setattr(parallel, "run_isolated", run_isolated)
     monkeypatch.setattr(bench, "wait_released", lambda *a, **k: list(held))
     monkeypatch.setattr(bench, "timed_request", lambda *a, **k: {"text_chars": 12, "completion_tokens": 5})
@@ -252,6 +266,13 @@ def test_tp2_alone_probes_the_tp1_reference_first(kernel):
     run(ns, "# 04-7a.", "# 04-7.", "# 04-8.", "# 04-9.")
     assert ns["events"][:2] == ["probe TP1 on 0", "probe TP2 on 0,1"] and ns["RESULTS"]["TP2"]["status"] == "PASS"
     assert ns["RESULTS"]["TP1"]["status"] == ns["RESULTS"]["PP2"]["status"] == "NOT_TESTED"
+
+
+def test_serving_fails_when_a_worker_is_not_on_its_assigned_gpu(kernel, monkeypatch):
+    monkeypatch.setattr(parallel, "gpu_processes", lambda *a, **k: [(1000, "GPU-0"), (1001, "GPU-0")])
+    run(kernel, "# 04-7a.", "# 04-9.")
+    r = kernel["RESULTS"]
+    assert r["PP2.serving"]["status"] == "FAIL" and "assigned GPU" in r["PP2.serving"]["reason"] and r["PP2.shutdown"]["status"] == "PASS"
 
 
 def test_unreleased_resources_stop_the_whole_run(kernel):

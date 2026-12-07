@@ -123,21 +123,86 @@ _RANK = re.compile(r"rank (\d+) in world size (\d+) is assigned as DP rank (\d+)
 _LOAD = re.compile(r"Model loading took ([\d.]+) GiB memory and ([\d.]+) seconds")
 
 
+# vLLM 0.25.1 logs the "is assigned as" line for global rank 0 only. Every other rank is shown by two lines of its own process: the
+# distributed-init line (world size, rank, PID) and the process name vLLM gives the worker once it knows its TP / PP rank.
+_INIT = re.compile(r"(?m)^\(Worker[A-Za-z0-9_]* pid=(\d+)\)[^\n]*\bworld_size=(\d+) rank=(\d+) local_rank=(\d+) distributed_init_method=\S+ backend=nccl")
+_ROLE = re.compile(r"(?m)^\(Worker_(TP|PP)(\d+) pid=(\d+)\)")
+
+
 def parse_server_log(text: str) -> dict[str, Any]:
-    """What the vLLM workers themselves logged about their ranks and model load (each worker logs its own line)."""
-    ranks = {int(m.group(1)): {"world_size": int(m.group(2)), "pp_rank": int(m.group(4)), "tp_rank": int(m.group(6))} for m in _RANK.finditer(text)}
+    """What the vLLM serving workers themselves logged about their ranks and model load. A rank without an explicit assignment line is
+    accepted only from its own init line plus the single TP or PP role in its own process prefix. Contradictions are listed, never resolved."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    conflicts: list[str] = []
+    ranks: dict[int, dict[str, Any]] = {}
+    for m in _RANK.finditer(text):
+        r, found = int(m.group(1)), {"world_size": int(m.group(2)), "pp_rank": int(m.group(4)), "tp_rank": int(m.group(6))}
+        if ranks.setdefault(r, found) != found:
+            conflicts.append(f"two different assignment lines for rank {r}")
+    workers: dict[int, dict[str, int]] = {}
+    for m in _INIT.finditer(text):
+        pid, world, r, local = (int(x) for x in m.groups())
+        found = {"pid": pid, "world_size": world, "local_rank": local}
+        if workers.setdefault(r, found) != found:
+            conflicts.append(f"two different init lines for rank {r}")
+    if len({w["pid"] for w in workers.values()}) != len(workers):
+        conflicts.append("two ranks report the same worker process")
+    roles: dict[int, set[tuple[str, int]]] = {}
+    for m in _ROLE.finditer(text):
+        roles.setdefault(int(m.group(3)), set()).add((m.group(1), int(m.group(2))))
+    for r, w in sorted(workers.items()):
+        named = roles.get(w["pid"], set())
+        if not named:
+            continue
+        if len(named) != 1:
+            conflicts.append(f"rank {r}: process {w['pid']} logged more than one role {sorted(named)}")
+            continue
+        kind, k = next(iter(named))
+        found = {"world_size": w["world_size"], "pp_rank": k if kind == "PP" else 0, "tp_rank": k if kind == "TP" else 0}
+        if ranks.setdefault(r, found) != found:
+            conflicts.append(f"rank {r}: the assignment line and the process name of {w['pid']} disagree")
     loads = [{"gib": float(m.group(1)), "seconds": float(m.group(2))} for m in _LOAD.finditer(text)]
-    return {"ranks": ranks, "model_load": loads}
+    return {"ranks": ranks, "workers": workers, "conflicts": conflicts, "model_load": loads}
 
 
 def verify_server_ranks(mode: ParallelMode, log: dict[str, Any]) -> list[str]:
     """The serving workers' own log lines must show exactly the requested layout (the offline probe cannot speak for the server process)."""
     ranks = log.get("ranks") or {}
+    conflicts = [f"server log: {c}" for c in log.get("conflicts") or []]
     if sorted(ranks) != list(range(mode.world_size)):
-        return [f"server log shows ranks {sorted(ranks)}, expected {mode.world_size}"]
+        return [f"server log shows ranks {sorted(ranks)}, expected {mode.world_size}", *conflicts]
     bad = [] if all(r["world_size"] == mode.world_size for r in ranks.values()) else ["server log: wrong world size"]
-    if sorted((r["pp_rank"], r["tp_rank"]) for r in ranks.values()) != sorted((p, t) for p in range(mode.pp) for t in range(mode.tp)):
+    if any((ranks[i]["pp_rank"], ranks[i]["tp_rank"]) != divmod(i, mode.tp) for i in ranks):
         bad.append("server log: (PP rank, TP rank) pairs differ from the requested layout")
+    return bad + conflicts
+
+
+def gpu_processes(timeout_s: float = 30.0) -> list[tuple[int, str]] | None:
+    """(PID, GPU UUID) of every compute process, from nvidia-smi in its own process. None = the query itself failed."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,gpu_uuid", "--format=csv,noheader"], capture_output=True, text=True,
+                             timeout=timeout_s, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    rows = (line.split(",") for line in out.splitlines())
+    return [(int(r[0]), r[1].strip()) for r in rows if len(r) == 2 and r[0].strip().isdigit()]
+
+
+def verify_server_gpus(mode: ParallelMode, log: dict[str, Any], processes: list[tuple[int, str]] | None, uuids: list[str]) -> list[str]:
+    """While serving with more than one worker: the PID each rank logged must hold memory on that rank's own assigned physical GPU."""
+    if mode.world_size == 1:
+        return []
+    if processes is None:
+        return ["the nvidia-smi compute-process query failed"]
+    if len(uuids) != mode.world_size or len(set(uuids)) != len(uuids):
+        return [f"{mode.world_size} distinct GPUs are required, got {uuids}"]
+    bad, workers = [], log.get("workers") or {}
+    for r in range(mode.world_size):
+        w = workers.get(r)
+        if w is None:
+            bad.append(f"rank {r} logged no worker process")
+        elif (w["pid"], uuids[r]) not in processes:
+            bad.append(f"rank {r} (PID {w['pid']}) holds no memory on its assigned GPU {uuids[r][:12]}")
     return bad
 
 

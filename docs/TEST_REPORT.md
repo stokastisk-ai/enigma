@@ -1,3 +1,25 @@
+# Test report — notebooks 05-07 on Kaggle 2×T4 (runs of 2026-12-06)
+
+Run by the owner; UTC dates. Connector `2b94aff33a2746e3c4b3000c28c53ff7125b4928`, experimental candidate `0.1.0-7rc1` derived from build 5.
+Executed code cells equal the generated ones. Evidence archive manifests verified; no secret pattern found. Redacted records are in the
+Stokastisk repository (`evidence/candidate-7rc1/`).
+
+| Run | Result |
+|---|---|
+| 05, attempt `20261206T221221Z-5e21a5be`, Qwen2.5 FP16 | **PASS** 8/8 executed cases: 0.5B and 3B in TP1, TP2, PP2; Coder-7B in TP2, PP2 (TP1 blocked by memory) |
+| 06, attempt `20261206T224305Z-e50a5ffe`, Gemma 3 1B IT FP32 | **PASS** TP1, TP2, PP2: offline, serving, benchmark, registration, heartbeat, telemetry, independent live health, shutdown; **`PLAYGROUND_PASS`** 6/6 jobs |
+| 07, attempt `20261206T234135Z-5998bd38`, interactive | **PASS** same layouts; **`PLAYGROUND_PASS`** 17/17 jobs |
+| TP2 with PP2 | `BLOCKED_INSUFFICIENT_GPUS` |
+
+Connector sessions in 06 and 07: no failed heartbeat, rejected telemetry batch, failed job, missing-index error or OOM kill; every run closed.
+
+Known and left as is:
+* Stopping the TP2 server logs one vLLM `EngineDeadError` traceback after the shutdown signal. Exit code 0; port and GPU memory released.
+* A reply that reaches *Max new tokens* (default 256) is stored as completed and the console does not mark it as cut off.
+* Lockfile only: `websocket-driver` 0.8.2 → 0.8.3 and `cross-spawn` 7.0.6 → 7.1.2 in `apps/web` (published advisories). No project version change.
+* `npm audit` still reports `@grpc/grpc-js` through the `firebase` package's Node build. The browser bundle uses the web transport; the only
+  fix npm offers is a major downgrade of `firebase`.
+
 # Test report — Notebook 03 closeout and Notebook 04 repairs (2026-12-04)
 
 Local: `/usr/local/bin/python3.13` (3.13.15), Node 24.22.2; no virtual environment or container; no local GPU use.
