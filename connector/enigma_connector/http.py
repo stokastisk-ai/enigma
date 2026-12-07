@@ -26,6 +26,7 @@ class AuthError(ApiError):
 
 class Transient(Exception):
     """Network failure, 5xx or 429. Safe to retry (every call is idempotent by design)."""
+    retry_floor_s = 0.0                  # minimum wait before the heartbeat and claim loops try again
 
 
 class ApiClient:

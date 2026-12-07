@@ -37,6 +37,7 @@ CAP_EVENTS, CAP_TEXT_CHARS, MAX_EVENTS_PER_DOC = 5000, 60000, 64
 
 class QuotaExhausted(Transient):
     """Firestore RESOURCE_EXHAUSTED (Spark daily quota or rate). Retried with long back-off; never 'fixed' by enabling billing."""
+    retry_floor_s = 60.0
 
 
 MISSING_INDEX = "missing_index"

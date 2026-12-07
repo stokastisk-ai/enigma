@@ -186,3 +186,9 @@ def test_cli_refuses_a_bad_layout(monkeypatch, capsys, argv):
     monkeypatch.setenv("ENIGMA_API_URL", "http://127.0.0.1:1")
     assert cli.main(["--mode", "mock", "--stage", "register", *argv]) == cli.EXIT_CONFIG
     assert "configuration error" in capsys.readouterr().err
+
+
+def test_quota_exhaustion_asks_for_a_long_wait_and_other_transients_do_not():
+    from enigma_connector.firebase import QuotaExhausted
+    from enigma_connector.http import Transient
+    assert QuotaExhausted.retry_floor_s >= 60 and Transient.retry_floor_s == 0

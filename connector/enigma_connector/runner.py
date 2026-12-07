@@ -145,7 +145,7 @@ class Connector:
             except Transient as e:
                 self.stats["heartbeats_failed"] += 1
                 self.diag.emit("heartbeat_failed", error=str(e))
-                if self._wait(next(delays)):
+                if self._wait(max(e.retry_floor_s, next(delays))):
                     return
 
     # ---------------------------------------------------------------- telemetry
@@ -272,8 +272,8 @@ class Connector:
                 r = self.api.post("/api/v1/jobs/claim", {"lease_seconds": self.cfg.lease_seconds})
                 self.diag.emit("claim_ok", job=bool(r.get("job")))
                 delays = backoff_delays(0.5, 15.0)
-            except Transient:
-                if self._wait(next(delays)):
+            except Transient as e:
+                if self._wait(max(e.retry_floor_s, next(delays))):
                     return
                 continue
             except ApiError as e:
