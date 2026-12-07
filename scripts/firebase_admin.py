@@ -4,9 +4,10 @@
   approve-user EMAIL [--workspace WS --role viewer|member|admin|owner]   (re)activate a profile (+ optional membership of an EXISTING workspace)
   set-limits EMAIL [--workspaces N] [--runtimes N] [--jobs-per-day N]     raise/lower self-service limits (users cannot change them)
   set-member WS EMAIL ROLE | remove-member WS EMAIL                      membership management (clients can never do this)
-  disable-user EMAIL | enable-user EMAIL                                 Auth disable + profile flag (rules deny immediately)
+  disable-user EMAIL | enable-user EMAIL                                 Auth disable + profile flag (rules deny immediately); disable
+                                                                         also revokes the runtime identities that user issued
   runtimes WS                                                            list runtime identities of a workspace (no secrets exist to show)
-  revoke-runtime IDENTITY_UID                                            revoke binding + disable that Auth user
+  revoke-runtime IDENTITY_UID                                            revoke binding + disable that Auth user (runtime accounts only)
   purge-revoked-runtime-users [--apply]                                  delete Auth users of revoked/expired runtime identities
   prune [--event-hours 48 --telemetry-days 14] [--include-migrated] [--apply]  bounded retention (Spark has no managed TTL)
   backup OUT_DIR                                                         local JSON export (managed export needs billing)
@@ -34,6 +35,13 @@ def lookup(email: str) -> dict:
     if not users:
         raise AdminError(f"no Firebase Auth user for {email!r}: the person must sign in once (or be imported) first")
     return users[0]
+
+
+def is_runtime_account(uid: str) -> bool:
+    """True only for an Auth account on the runtime mail domain with no human profile. A binding document alone proves nothing:
+    workspace admins write it, so it must never decide which Auth account gets disabled or deleted."""
+    users = gapi("POST", f"{IDT}/accounts:lookup", {"localId": [uid]}).get("users") or []
+    return bool(users) and "@runtimes." in (users[0].get("email") or "").lower() and get_doc(f"users/{uid}") is None
 
 
 def patch(path: str, fields: dict) -> None:
@@ -102,6 +110,11 @@ def main() -> int:
         gapi("POST", f"{IDT}/accounts:update", {"localId": u["localId"], "disableUser": dis})
         if get_doc(f"users/{u['localId']}") is not None:
             patch(f"users/{u['localId']}", {"disabled": dis})
+        if dis:                                       # their runtimes would otherwise keep writing (and spending quota)
+            issued = [p for p, d in query("runtimeIdentities", "createdBy", "EQUAL", u["localId"]) if not d.get("revoked")]
+            for p in issued:
+                patch(f"runtimeIdentities/{p.split('/')[-1]}", {"revoked": True, "revokedAt": now()})
+            print(f"revoked {len(issued)} runtime identities issued by this user")
         print("ok")
     elif x.cmd == "runtimes":
         for p, d in query("runtimeIdentities", "workspaceId", "EQUAL", x.workspace):
@@ -111,10 +124,14 @@ def main() -> int:
         if get_doc(f"runtimeIdentities/{x.identity_uid}") is None:
             raise AdminError("no such runtime identity")
         patch(f"runtimeIdentities/{x.identity_uid}", {"revoked": True, "revokedAt": now()})
-        gapi("POST", f"{IDT}/accounts:update", {"localId": x.identity_uid, "disableUser": True})
-        print("revoked + Auth user disabled (refresh tokens stop working)")
+        if is_runtime_account(x.identity_uid):
+            gapi("POST", f"{IDT}/accounts:update", {"localId": x.identity_uid, "disableUser": True})
+            print("revoked + Auth user disabled (refresh tokens stop working)")
+        else:
+            print("revoked; the Auth account is not a runtime account, so it was left unchanged")
     elif x.cmd == "purge-revoked-runtime-users":
         victims = [(p, d) for p, d in list_docs("", "runtimeIdentities") if d.get("revoked") or (d.get("expiresAt") and str(d["expiresAt"]) < now().isoformat())]
+        victims = [(p, d) for p, d in victims if is_runtime_account(p.split("/")[-1])]
         for p, _ in victims:
             print(("deleting " if x.apply else "would delete ") + p.split("/")[-1][:10] + "…")
             if x.apply:
