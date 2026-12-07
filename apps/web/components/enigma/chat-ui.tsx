@@ -82,6 +82,8 @@ export function MeasuredLine({ m }: { m: Measured | undefined }) {
       {m.is_mock ? <MockBadge /> : null}
       <span>TTFT {fmt.ms(m.ttft_ms)}</span><span>total {fmt.ms(m.e2e_ms)}</span><span>{m.stream_chunks ?? "N/A"} chunks</span>{m.completion_tokens != null ? <span>{m.completion_tokens} output tokens</span> : null}
       {m.chunks_per_s != null ? <span>{m.chunks_per_s.toFixed(1)} chunks/s</span> : null}
+      {m.finish_reason === "length" ? <span data-testid="finish-reason">cut off at the token limit</span>
+        : m.finish_reason && m.finish_reason !== "stop" ? <span data-testid="finish-reason">ended: {m.finish_reason}</span> : null}
     </span>
   );
 }

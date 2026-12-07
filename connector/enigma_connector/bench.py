@@ -14,7 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
-from .sse import TokenUsage, stream_chat_with_usage
+from .sse import FinishReason, TokenUsage, stream_chat_with_usage
 
 PROMPTS = ("Explain in two sentences what tensor parallelism is.",
            "List three differences between a CPU and a GPU.",
@@ -43,7 +43,7 @@ def timed_request(base_url: str, model: str, prompt: str, *, max_tokens: int, ti
     for item in stream(base_url, model, [{"role": "user", "content": prompt}], max_tokens=max_tokens, temperature=0.0, timeout=timeout):
         if isinstance(item, TokenUsage):
             usage = item
-        else:
+        elif not isinstance(item, FinishReason):
             stamps.append(clock())
             chars += len(item)
     t1 = clock()
