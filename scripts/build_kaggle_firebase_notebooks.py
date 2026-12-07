@@ -3,26 +3,26 @@
 
   01_enigma_kaggle_platform_firebase_diagnostics   CPU only: environment, bounded HTTPS reachability, runtime credential, authorised and
                                                    unauthorised Firestore access, durable diagnostic events. No Stokastisk, no CUDA, no LLM.
-  02_stokastisk_build5_kaggle_t4_validation        GPU: independent Stokastisk build-5 validation (exact wheel, real inference). No Enigma traffic.
-  03_enigma_stokastisk_build5_firebase_integration GPU: build-5 + the Enigma Firebase connector: production readiness (scope + index) before
+  02_stokastisk_build7_kaggle_t4_validation        GPU: independent Stokastisk build-7 validation (exact wheel, real inference). No Enigma traffic.
+  03_enigma_stokastisk_build7_firebase_integration GPU: build-7 + the Enigma Firebase connector: production readiness (scope + index) before
                                                    the GPU, QUICK_SMOKE, a LIVE_PLAYGROUND background connector for real interactive prompts,
                                                    safe shutdown, per-layer acceptance (cells: scripts/kaggle_cells/nb03_firebase.py).
-  04_enigma_stokastisk_build5_gemma3_1b_parallel_firebase
-                                                   GPU: original google/gemma-3-1b-it in float32 on build 5: TP=1, TP=2 with PP=1, TP=1 with
+  04_enigma_stokastisk_build7_gemma3_1b_parallel_firebase
+                                                   GPU: original google/gemma-3-1b-it in float32 on build 7: TP=1, TP=2 with PP=1, TP=1 with
                                                    PP=2 (per-worker proof, serving, benchmark), a gate for the combined mode, live Playground
                                                    for one mode, evidence ZIP (cells: scripts/kaggle_cells/nb04_gemma.py).
 
-  05_stokastisk_candidate_qwen25_regression_t4
-                                                   GPU, standalone, unattended: Qwen2.5 end-to-end regression of the experimental 7rc1 candidate.
-  06_enigma_stokastisk_candidate_tp1_live_health   GPU: per-layout steps (TP1, TP2, PP2): validation, Playground acceptance and independent live health.
+  05_stokastisk_build7_qwen25_regression_t4
+                                                   GPU, standalone, unattended: Qwen2.5 end-to-end regression of wheel build 7.
+  06_enigma_stokastisk_build7_tp1_live_health   GPU: per-layout steps (TP1, TP2, PP2): validation, Playground acceptance and independent live health.
   07_enigma_stokastisk_interactive_playground      GPU: per-layout steps (TP1, TP2, PP2): validation, then timed interactive serving (not an acceptance run).
 
     python3.13 scripts/build_kaggle_firebase_notebooks.py --rev <pin 01-03> --nb04-rev <pin 04> --followup-rev <pin 05-07>
 
 Notebooks 01-03 and notebook 04 are pinned separately, so adding to the connector never changes the validated notebook 03.
 
-The proven provider-independent cells (prelude, wheel verification + install, server start, real inference, build-5-safe shutdown, evidence
-export) come verbatim from scripts/kaggle_cells/stokastisk_build5_cells.json. The only Kaggle Secret is ENIGMA_RUNTIME_TOKEN (efb1.*), issued
+The proven provider-independent cells (prelude, wheel verification + install, server start, real inference, build-7-safe shutdown, evidence
+export) come verbatim from scripts/kaggle_cells/stokastisk_build7_cells.json. The only Kaggle Secret is ENIGMA_RUNTIME_TOKEN (efb1.*), issued
 in the Enigma console for one runtime; no Google service account, Admin SDK key, owner OAuth token or legacy cloud credential is ever used.
 """
 from __future__ import annotations
@@ -35,7 +35,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "docs" / "kaggle" / "diagnostics"
-CELLS = json.loads((ROOT / "scripts" / "kaggle_cells" / "stokastisk_build5_cells.json").read_text())
+CELLS = json.loads((ROOT / "scripts" / "kaggle_cells" / "stokastisk_build7_cells.json").read_text())
 CONNECTOR_FETCH = (ROOT / "scripts" / "kaggle_cells" / "connector_fetch.py").read_text().rstrip("\n")
 EVIDENCE = (ROOT / "scripts" / "kaggle_cells" / "evidence.py").read_text().rstrip("\n")
 _spec = importlib.util.spec_from_file_location("nb03_firebase", ROOT / "scripts" / "kaggle_cells" / "nb03_firebase.py")
@@ -44,9 +44,9 @@ _spec.loader.exec_module(NB03)                                                  
 _spec4 = importlib.util.spec_from_file_location("nb04_gemma", ROOT / "scripts" / "kaggle_cells" / "nb04_gemma.py")
 NB04 = importlib.util.module_from_spec(_spec4)
 _spec4.loader.exec_module(NB04)
-N1, N2, N3 = ("01_enigma_kaggle_platform_firebase_diagnostics", "02_stokastisk_build5_kaggle_t4_validation", "03_enigma_stokastisk_build5_firebase_integration")
-N4 = "04_enigma_stokastisk_build5_gemma3_1b_parallel_firebase"
-N5, N6, N7 = ("05_stokastisk_candidate_qwen25_regression_t4", "06_enigma_stokastisk_candidate_tp1_live_health", "07_enigma_stokastisk_interactive_playground")
+N1, N2, N3 = ("01_enigma_kaggle_platform_firebase_diagnostics", "02_stokastisk_build7_kaggle_t4_validation", "03_enigma_stokastisk_build7_firebase_integration")
+N4 = "04_enigma_stokastisk_build7_gemma3_1b_parallel_firebase"
+N5, N6, N7 = ("05_stokastisk_build7_qwen25_regression_t4", "06_enigma_stokastisk_build7_tp1_live_health", "07_enigma_stokastisk_interactive_playground")
 NAMES = (N1, N2, N3, N4, N5, N6, N7)
 
 
@@ -76,7 +76,7 @@ def prelude(name: str, expect: str, mode: str, no_inputs: bool) -> str:
     old_export = 'path = f"/kaggle/working/enigma-diag-attempts/{NOTEBOOK}-{ATTEMPT}.zip"'
     assert s.count(old_export) == 1, "export path changed in the prelude"
     s = s.replace(old_export, 'path = f"/kaggle/working/{NOTEBOOK}-{ATTEMPT}-evidence.zip"      # download THIS file; no need to zip any directory')
-    s = s.replace('NOTEBOOK = "02_stokastisk_build5_kaggle_t4_validation"', f'NOTEBOOK = "{name}"')
+    s = s.replace('NOTEBOOK = "02_stokastisk_build7_kaggle_t4_validation"', f'NOTEBOOK = "{name}"')
     s = s.replace('EXPECT = "gpu"', f'EXPECT = "{expect}"')
     s = s.replace("REQUIRE_NO_INPUTS = False", f"REQUIRE_NO_INPUTS = {no_inputs}")
     old = s[s.index("VALIDATION_MODE = "):s.index("    + (\"\" if RUNTIME_TRANSPORT == \"none\" else \"-via-\" + RUNTIME_TRANSPORT)   # in every MARK")]
@@ -85,7 +85,7 @@ def prelude(name: str, expect: str, mode: str, no_inputs: bool) -> str:
            "# ------------------------------------------------------------------------------------------------------------\n"
            'assert VALIDATION_MODE in ("standalone", "firebase"), VALIDATION_MODE\n'
            'assert RUNTIME_TRANSPORT in ("none", "firebase"), RUNTIME_TRANSPORT\n'
-           'EXPERIMENT = ("build5" if EXPECT == "gpu" else "no-sdk") + "-" + VALIDATION_MODE \\\n')
+           'EXPERIMENT = ("build7" if EXPECT == "gpu" else "no-sdk") + "-" + VALIDATION_MODE \\\n')
     s = s.replace(old, new)
     assert "oci" not in s.lower().replace("ociated", ""), "prelude mentions a retired provider"
     return s
@@ -291,9 +291,9 @@ def nb_01() -> list[dict]:
 
 def nb_02() -> list[dict]:
     return [
-        md("# 02. Stokastisk build 5: Kaggle 2×T4 validation (standalone)\nIndependent of Enigma and Firebase: **no Enigma traffic, no secret**. "
+        md("# 02. Stokastisk build 7: Kaggle 2×T4 validation (standalone)\nIndependent of Enigma and Firebase: **no Enigma traffic, no secret**. "
            "Accelerator = **GPU T4 x2**, Internet on. Verifies the exact immutable wheel "
-           "`stokastisk-0.1.0-5-cp313-cp313-linux_x86_64.whl` (38,057,515 bytes, SHA-256 `fe80d7c3…0b3e`) before pip sees it, Python 3.13, "
+           "`stokastisk-0.1.0-7-cp313-cp313-linux_x86_64.whl` (38,057,907 bytes, SHA-256 `2c3b0af1…64f4`) before pip sees it, Python 3.13, "
            "torch 2.11.0+cu130, triton 3.6.0, TRITON_ATTN, then runs REAL inference with Qwen2.5-0.5B-Instruct and checks vLLM's own token counter. "
            "Kaggle's CUDA / PyTorch / Triton are never replaced; no conda, uv, venv, Docker."),
         code(prelude(N2, "gpu", "standalone", False)),
@@ -302,14 +302,14 @@ def nb_02() -> list[dict]:
         code('verdict("remote_ready", "PASS", "standalone: no network traffic to Enigma and no secret read; local evidence only")'),
         md("## 02a. Environment (Python 3.13, 2×T4, Kaggle's torch / triton / transformers)"),
         code(CELLS["environment"]),
-        md("## 02b. Install the immutable build-5 wheel (size + SHA-256 verified first)"),
+        md("## 02b. Install the immutable build-7 wheel (size + SHA-256 verified first)"),
         code(CELLS["install_wheel"]),
         md("## 02c. Start the server (loopback `no_proxy` set first)"),
         code(CELLS["server_start"]),
         md("## 02d. Real local inference and native vLLM metrics"),
         code(CELLS["local_inference"]),
-        md("## 02e. Build-5-safe shutdown"),
-        code(CELLS["build5_safe_shutdown"]),
+        md("## 02e. Build-7-safe shutdown"),
+        code(CELLS["build7_safe_shutdown"]),
         md("## Evidence export (local, redacted)"),
         code(CELLS["export"]),
     ]
@@ -326,7 +326,7 @@ def nb_03() -> list[dict]:
         code(NB03.GATE),
         md("## 03-2. Environment"),
         code(CELLS["environment"].replace('require("remote_ready")', 'require("runtime_identity", "runtime_scope", "runtime_query", "diag_endpoint")')),
-        md("## 03-3. Install the immutable build-5 wheel"),
+        md("## 03-3. Install the immutable build-7 wheel"),
         code(CELLS["install_wheel"]),
         md("## 03-4. Start the server"),
         code(CELLS["server_start"]),
@@ -361,7 +361,7 @@ def nb_04() -> list[dict]:
     live_status = ('if LIVE_MODE == "NONE":\n    print("LIVE_MODE = NONE: no Playground session")\nelse:\n'
                    + "".join("    " + line if line.strip() else line for line in status.strip("\n").splitlines(keepends=True)))
     environment = CELLS["environment"].replace('require("remote_ready")', 'require("runtime_identity", "runtime_scope", "runtime_query", "diag_endpoint")')
-    install = _adapt(CELLS["install_wheel"], [("ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = False      # set True deliberately: build 5 pins pydantic-settings==2.16.2; Kaggle ships 2.16.3 (2.16.3 is a security release)",
+    install = _adapt(CELLS["install_wheel"], [("ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = False      # set True deliberately: build 7 pins pydantic-settings==2.16.2; Kaggle ships 2.16.3 (2.16.3 is a security release)",
                                               "# ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE is set in 04-0")])
     return [
         md(NB04.INTRO),
@@ -375,9 +375,9 @@ def nb_04() -> list[dict]:
         md("## 04-2. Environment and GPU topology"),
         code(environment),
         code(NB04.TOPOLOGY),
-        md("## 04-3. Verify and install the immutable build-5 wheel"),
+        md("## 04-3. Verify and install the immutable build-7 wheel"),
         code(install),
-        md("## 04-3b. The SDK artifact under test (published build 5, or the experimental candidate derived from it)"),
+        md("## 04-3b. Confirm the installed SDK"),
         code(NB04.SDK),
         md("## 04-4. Gemma 3 1B IT: gated download, pinned revision, provenance"),
         code(NB04.MODEL),
@@ -414,7 +414,7 @@ def nb_04() -> list[dict]:
 
 def nb_05() -> list[dict]:
     environment = CELLS["environment"]
-    install = _adapt(CELLS["install_wheel"], [("ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = False      # set True deliberately: build 5 pins pydantic-settings==2.16.2; Kaggle ships 2.16.3 (2.16.3 is a security release)",
+    install = _adapt(CELLS["install_wheel"], [("ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = False      # set True deliberately: build 7 pins pydantic-settings==2.16.2; Kaggle ships 2.16.3 (2.16.3 is a security release)",
                                               "# ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE is set in 05-0")])
     return [
         md(NB05.INTRO),
@@ -427,9 +427,9 @@ def nb_05() -> list[dict]:
         md("## 05-1. Environment and GPU topology"),
         code(environment),
         code(NB04.TOPOLOGY),
-        md("## 05-2. Verify and install the immutable build-5 wheel"),
+        md("## 05-2. Verify and install the immutable build-7 wheel"),
         code(install),
-        md("## 05-3. Derive and install the experimental candidate"),
+        md("## 05-3. Confirm the installed SDK"),
         code(NB04.SDK),
         md("## 05-4. Server helpers and NCCL preflight"),
         code(NB05.PREPARE),

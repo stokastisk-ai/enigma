@@ -12,7 +12,7 @@ from test_kaggle_gemma_notebook import kernel as kernel, run as run  # noqa: F40
 
 ROOT = Path(__file__).resolve().parents[1]
 DIR = ROOT / "docs" / "kaggle" / "diagnostics"
-N5, N6, N7 = ("05_stokastisk_candidate_qwen25_regression_t4", "06_enigma_stokastisk_candidate_tp1_live_health", "07_enigma_stokastisk_interactive_playground")
+N5, N6, N7 = ("05_stokastisk_build7_qwen25_regression_t4", "06_enigma_stokastisk_build7_tp1_live_health", "07_enigma_stokastisk_interactive_playground")
 
 
 def cells(name):
@@ -33,7 +33,7 @@ def test_clean_pinned_and_free_of_secrets_and_mock_mode(name):
     for src in cells(name):
         ast.parse(src)
     assert re.search(r'CONNECTOR_REV = "[0-9a-f]{40}"', text) and "__REV__" not in text and "__CONNECTOR_FETCH__" not in text
-    assert "fe80d7c36fa78cf8a26feb1e00bb5f1f006ca45a027450353603976320ae0b3e" in text
+    assert "2c3b0af1c2e8d726f91cde9d2684b6732772bb20a23b938e3e259b0e3f1964f4" in text
     assert not re.search(r"hf_[A-Za-z0-9]{20,}|efb1\.[A-Za-z0-9_-]{16,}", text)
     assert 'mode="mock"' not in text and "ENIGMA_MODE\": \"mock" not in text
     assert not re.search(r"^\s*(import|from) (torch|vllm)\b", text, re.M)

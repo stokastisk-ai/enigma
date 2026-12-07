@@ -1,7 +1,7 @@
-"""Notebook 05 cells: Qwen2.5 end-to-end regression of the experimental 7rc1 candidate on 2x Tesla T4 (imported by
+"""Notebook 05 cells: Qwen2.5 end-to-end regression of wheel build 7 on 2x Tesla T4 (imported by
 scripts/build_kaggle_firebase_notebooks.py; the strings are notebook source). Standalone: no Enigma traffic and no secret."""
 
-INTRO = ("# 05. Stokastisk candidate 7rc1: Qwen2.5 regression on 2×T4 (finite, unattended)\n"
+INTRO = ("# 05. Stokastisk build 7: Qwen2.5 regression on 2×T4 (finite, unattended)\n"
          "Accelerator = **GPU T4 x2**, Internet **on**, **no secrets**. **Run All** in a new session; no variable ever needs editing.\n\n"
          "| Step | Layout | GPUs | Models (FP16) |\n|---|---|---|---|\n"
          "| 1 | TP=1, PP=1 | one T4 | 0.5B, 3B (Coder-7B does not fit on one T4) |\n"
@@ -12,12 +12,12 @@ INTRO = ("# 05. Stokastisk candidate 7rc1: Qwen2.5 regression on 2×T4 (finite, 
          "workers' own rank evidence and GPU placement, a streamed reply, the vLLM token counter, schema-constrained output, shutdown and "
          "GPU release, and is judged on its own. About 22 GB of public weights are downloaded to /tmp (not to the 20 GB output directory) "
          "and deleted at the end.\n\n"
-         "The session installs build 5's pins, which downgrades `pydantic-settings` 2.16.3 → 2.16.2 (2.16.3 is a security release). "
+         "The session installs build 7's pins, which downgrades `pydantic-settings` 2.16.3 → 2.16.2 (2.16.3 is a security release). "
          "Use it only in a disposable session.")
 
 CONFIG = r'''# 05-0. Fixed policy: Run All, no edits.
 SELECTED_MODES = "ALL_SEQUENTIAL"
-SDK_ARTIFACT = "candidate-7rc1"
+SDK_ARTIFACT = "build7"
 ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = True      # disposable acceptance session only (see the introduction)
 MAX_MODEL_LEN, GPU_MEMORY_UTILIZATION, PORT = 2048, 0.88, 8000      # the settings of the build-3 evidence (notebooks 18 and 19)
 MODELS = {"qwen25-0.5b": ("Qwen/Qwen2.5-0.5B-Instruct", "7ae557604adf67be50417f59c2c2f167def9a775"),
@@ -179,7 +179,7 @@ record("TP2_PP2", state if state != "RUNNABLE" else "NOT_TESTED", why)
 OVERALL = r'''# 05-6. Verdicts and evidence (run even after a failure). Unexecuted cases are NOT_TESTED, never PASS.
 _keys = [f"{label}.{mode}" for mode, labels in STEPS.items() for label in labels] + list(TOO_LARGE)
 S = lambda k: RESULTS.get(k, {}).get("status", "NOT_TESTED")                                      # noqa: E731
-MATRIX = {"wheel_build5": "PASS" if S("wheel_verified") == S("install") == "PASS" else S("install"),
+MATRIX = {"wheel_build7": "PASS" if S("wheel_verified") == S("install") == "PASS" else S("install"),
           "sdk_artifact": {**(globals().get("SDK") or {}), "installed": S("sdk_artifact")}, "nccl_preflight": S("nccl"),
           "cases": {k: {"overall": S(k), **RESULTS.get(k, {}).get("layers", {})} for k in _keys}, "TP2_PP2": S("TP2_PP2")}
 SUMMARY = {"notebook": NOTEBOOK, "attempt": ATTEMPT, "connector_revision": globals().get("CONNECTOR_REV"), "wheel_sha256": globals().get("WHEEL_SHA256"),

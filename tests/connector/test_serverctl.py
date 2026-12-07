@@ -1,4 +1,4 @@
-"""External orchestration of the immutable build-5 ServerProcess (CPU only; a FAKE server object with the build-5 attribute shape, no vLLM)."""
+"""External orchestration of the immutable build-7 ServerProcess (CPU only; a FAKE server object with the build-5 attribute shape, no vLLM)."""
 from __future__ import annotations
 
 import os
@@ -22,7 +22,7 @@ def alive(pid: int) -> bool:
 
 
 class FakeBuild5Server:
-    """Same attributes build-5 ServerProcess uses (_proc, _pgid, _log, shutdown_report, stop()). stop() records that it was called."""
+    """Same attributes build-7 ServerProcess uses (_proc, _pgid, _log, shutdown_report, stop()). stop() records that it was called."""
 
     def __init__(self, script: str):
         self._proc = subprocess.Popen([sys.executable, "-c", script], start_new_session=True)
@@ -36,7 +36,7 @@ class FakeBuild5Server:
         return None if self._proc is None else self._proc.pid
 
     def stop(self, grace=30.0):
-        if self._proc is None:                               # build 5: stop() without a process is a no-op
+        if self._proc is None:                               # build 7: stop() without a process is a no-op
             return None
         self.stop_calls += 1
         os.killpg(self._pgid, signal.SIGTERM)
@@ -65,7 +65,7 @@ def test_a_server_whose_leader_already_exited_is_never_stopped_through_the_packa
     time.sleep(0.5)
     pgid = s._pgid
     os.kill(s._proc.pid, signal.SIGKILL)
-    s._proc.wait(5)                                          # leader reaped: build-5 stop() would now be unsafe
+    s._proc.wait(5)                                          # leader reaped: build-7 stop() would now be unsafe
     guard = sentinel()
     try:
         assert serverctl.group_members(pgid)                 # the engine-core-like child survives the leader

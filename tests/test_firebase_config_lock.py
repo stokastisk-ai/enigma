@@ -34,7 +34,7 @@ def _git(*a):
 def test_notebooks_pin_a_reachable_connector_revision_with_the_live_connector():
     if _git("rev-parse", "--is-shallow-repository").stdout.strip() != "false":
         pytest.skip("needs a full git checkout (CI: fetch-depth 0)")
-    nb = (ROOT / "docs" / "kaggle" / "diagnostics" / "03_enigma_stokastisk_build5_firebase_integration.ipynb").read_text()
+    nb = (ROOT / "docs" / "kaggle" / "diagnostics" / "03_enigma_stokastisk_build7_firebase_integration.ipynb").read_text()
     rev = re.search(r'CONNECTOR_REV = \\"([0-9a-f]{40})\\"', nb).group(1)
     assert _git("merge-base", "--is-ancestor", rev, "HEAD").returncode == 0, f"pinned connector {rev[:12]} is not in this branch's history"
     for path in ("connector/enigma_connector/live.py", "connector/enigma_connector/firebase.py"):
