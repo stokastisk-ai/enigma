@@ -133,8 +133,8 @@ dashboard is authoritative. `RESOURCE_EXHAUSTED` is surfaced as "free daily quot
 
 Public accounts: sign-up costs ~4 reads + 6 writes (profile, workspace batch); each prompt costs 1 extra read (admission counter) and its batch
 of 4 writes plus the runtime's stream writes. The per-user cap (default 100 prompts/day) and the 3-runtime cap bound one account's write volume;
-a flood of accounts is bounded by Firebase Auth's own sign-up limits and email verification; cutting one off needs `disable-user` and
-`revoke-runtime` for each runtime it created. Telemetry, diagnostic and audit writes are not rate-limited by rules. When a
+a flood of accounts is bounded by Firebase Auth's own sign-up limits and email verification; cutting one off needs `disable-user`,
+which also revokes the runtime identities it issued. Telemetry, diagnostic and audit writes are not rate-limited by rules. When a
 daily quota is exhausted, writes fail until 00:00 Pacific; the app shows the quota message and nothing is retried in a loop.
 Firebase App Check is **not enforced**: the Python Kaggle connector has no supported attestation provider, and enforcing it would block
 runtimes. App Check would complement, not replace, Auth + Security Rules.
