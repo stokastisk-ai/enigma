@@ -19,7 +19,7 @@ import pytest
 from enigma_connector import bench, evidencepack, experiment, gemma, parallel
 
 ROOT = Path(__file__).resolve().parents[1]
-NB = ROOT / "docs" / "kaggle" / "diagnostics" / "04_enigma_stokastisk_build5_gemma3_1b_parallel_firebase.ipynb"
+NB = ROOT / "docs" / "kaggle" / "diagnostics" / "04_enigma_stokastisk_build7_gemma3_1b_parallel_firebase.ipynb"
 
 
 def code_cells():
@@ -40,15 +40,15 @@ def test_notebook_is_clean_pinned_and_never_quantized_or_secret_bearing():
     for src in code_cells():
         ast.parse(src)
     assert re.search(r'CONNECTOR_REV = "[0-9a-f]{40}"', text) and "__REV__" not in text and "__CONNECTOR_FETCH__" not in text
-    assert "fe80d7c36fa78cf8a26feb1e00bb5f1f006ca45a027450353603976320ae0b3e" in text and 'MODEL_DTYPE = "float32"' in text
+    assert "2c3b0af1c2e8d726f91cde9d2684b6732772bb20a23b938e3e259b0e3f1964f4" in text and 'MODEL_DTYPE = "float32"' in text
     assert "REQUIRED_DISTINCT_JOBS = 2" in text
     config = cell("# 04-0.")
     for line in ('SELECTED_MODES = "ALL_SEQUENTIAL"', 'LIVE_MODE = "NONE"', "RETRY_FAILED = False", "DIAGNOSTIC_SERVER_REPRODUCTION = False",
                  "REPRODUCE_FP16_REFUSAL = False", "ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = True"):
         assert line in config, line
     sdk = cell("# 04-3b.")
-    assert re.search(r'STOKASTISK_REV = "[0-9a-f]{40}"', sdk) and len(re.findall(r'"[0-9a-f]{64}"', sdk)) == 4
-    assert '"--no-deps"' in sdk and "fetch_pinned" in sdk
+    assert re.search(r'STOKASTISK_REV = "[0-9a-f]{40}"', sdk) and len(re.findall(r'"[0-9a-f]{64}"', sdk)) == 2
+    assert "PATCHED_MEMBER_SHA256" in sdk and "fetch_pinned" in sdk and '"pip", "install"' not in sdk      # build 7 is installed once, by 04-3
     assert not re.search(r"hf_[A-Za-z0-9]{20,}|efb1\.[A-Za-z0-9_-]{16,}", text)
     low = text.lower()
     for bad in ("quantization=", "--quantization", "gptq", "awq", "bitsandbytes", "venv", "conda ", "uv pip", "flashattention", "pip install vllm", "nvidia-smi -pl"):
@@ -197,7 +197,7 @@ def kernel(tmp_path, monkeypatch):
     ns: dict = {"__name__": "nb04", "ATTEMPT": "a", "ATTEMPT_DIR": str(attempt), "NOTEBOOK": "04", "RESULTS": {}, "DiagnosticStop": Stop,
                 "json": json, "os": __import__("os"), "sys": sys, "time": __import__("time"), "re": re, "subprocess": subprocess,
                 "pathlib": __import__("pathlib"), "parallel": parallel, "experiment": experiment,
-                "SDK": {"artifact": "candidate-7rc1", "sha256": "s" * 64, "patch_sha256": "p" * 64}, "CONNECTOR_REV": "c" * 40, "RETRY_FAILED": False,
+                "SDK": {"artifact": "build7", "sha256": "s" * 64, "patch_sha256": "p" * 64}, "CONNECTOR_REV": "c" * 40, "RETRY_FAILED": False,
                 "DIAGNOSTIC_SERVER_REPRODUCTION": False, "bench": bench, "gemma": gemma,
                 "redact": evidencepack.redact, "oom_kill_count": lambda: 0, "gpu_query": lambda: {},
                 "GPUS": [["0", "GPU-0"], ["1", "GPU-1"]], "BASELINE_MIB": {0: 0.0, 1: 0.0}, "SDK_MAX_WORLD": 2, "NUM_LAYERS": 2,
@@ -325,7 +325,7 @@ def test_a_different_artifact_does_not_inherit_a_remembered_failure(kernel):
     run(ns, "# 04-7a.", "# 04-7.")
     ns["events"].clear()
     ns["shmem"].clear()
-    ns["SDK"] = {"artifact": "build5", "sha256": "t" * 64, "patch_sha256": None}
+    ns["SDK"] = {"artifact": "build7", "sha256": "t" * 64, "patch_sha256": None}
     run(ns, "# 04-7.")
     assert ns["events"][0] == "probe TP1 on 0" and ns["RESULTS"]["TP1"]["status"] == "PASS"
 

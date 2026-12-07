@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { softwareRows, softwareText } from "./software.ts";
 
-const SHA = "fe80d7c36fa78cf8a26feb1e00bb5f1f006ca45a027450353603976320ae0b3e";
+const SHA = "2c3b0af1c2e8d726f91cde9d2684b6732772bb20a23b938e3e259b0e3f1964f4";
 
 test("null, empty and the literal string 'null' read 'not reported', never 'null'", () => {
   const t = softwareText({ stokastisk_version: "0.1.0", vllm_version: null, python_version: "null", stokastisk_build: "", driver_version: "580.178.04" });
@@ -15,7 +15,7 @@ test("null, empty and the literal string 'null' read 'not reported', never 'null
 });
 
 test("a fully reported identity is shown in a stable order with a shortened hash and the full hash as the tooltip", () => {
-  const rows = softwareRows({ wheel_sha256: SHA, python_version: "3.13.16", vllm_version: "0.25.1", stokastisk_build: "5", stokastisk_version: "0.1.0" });
+  const rows = softwareRows({ wheel_sha256: SHA, python_version: "3.13.16", vllm_version: "0.25.1", stokastisk_build: "7", stokastisk_version: "0.1.0" });
   assert.deepEqual(rows.map((r) => r.key), ["stokastisk_version", "stokastisk_build", "vllm_version", "python_version", "driver_version", "wheel_sha256"]);
   const w = rows.find((r) => r.key === "wheel_sha256")!;
   assert.equal(w.value, `${SHA.slice(0, 12)}…`);

@@ -1,5 +1,8 @@
 # Test report — notebooks 05-07 on Kaggle 2×T4 (runs of 2026-12-06)
 
+> **2026-12-08:** the notebooks now install the published wheel **build 7**. It differs from the tested `7rc1` only in the build tag and file manifest.
+> Everything below records runs of earlier artifacts and notebook revisions; build 7 and the regenerated notebooks have **NOT_RUN** on Kaggle.
+
 Run by the owner; UTC dates. Connector `2b94aff33a2746e3c4b3000c28c53ff7125b4928`, experimental candidate `0.1.0-7rc1` derived from build 5.
 Executed code cells equal the generated ones. Evidence archive manifests verified; no secret pattern found. Redacted records are in the
 Stokastisk repository (`evidence/candidate-7rc1/`).

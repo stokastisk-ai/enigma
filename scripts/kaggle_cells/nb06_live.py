@@ -2,8 +2,8 @@
 evidence cells are those of notebook 04; the live procedure here is one function, so every step is a cell that needs no edited variable."""
 
 _COMMON = ("Accelerator = **GPU T4 x2**, Internet **on**. Kaggle Secrets: `ENIGMA_RUNTIME_TOKEN` (a REAL runtime key) and `HF_TOKEN`; accept the "
-           "Gemma license with that Hugging Face account. **No variable ever needs editing.** The experimental `7rc1` candidate is "
-           "derived in-session from build 5 (build 5 cannot start Gemma 3 on a T4). Gemma 3 1B IT runs unquantized in float32. The session "
+           "Gemma license with that Hugging Face account. **No variable ever needs editing.** The session installs Stokastisk "
+           "wheel build 7. Gemma 3 1B IT runs unquantized in float32. The session "
            "downgrades `pydantic-settings` 2.16.3 → 2.16.2 (2.16.3 is a security release): use a disposable session.\n\n"
            "| Step | Layout | GPUs |\n|---|---|---|\n| 1 | TP=1, PP=1 | one T4 |\n| 2 | TP=2, PP=1 | two T4 |\n| 3 | TP=1, PP=2 | two T4 |\n"
            "| 4 | TP=2, PP=2 | needs four: capability gate only |\n\n"

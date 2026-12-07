@@ -7,7 +7,7 @@ Browser (static Next.js on Firebase Hosting)
    └─ Firestore Web SDK (user ID token) ───────────────────────► │ Cloud Firestore (Standard, nam5)           │
                                                                 │   firestore.rules = the authorisation layer │
 Kaggle 2×T4 notebook                                            │   (membership, roles, runtime scope, job   │
-   Stokastisk build 5 (vLLM 0.25.1, 127.0.0.1 only)             │    state machine, lease fencing, ordering, │
+   Stokastisk build 7 (vLLM 0.25.1, 127.0.0.1 only)             │    state machine, lease fencing, ordering, │
    enigma_connector (FirebaseApi)                               │    payload bounds, append-only audit)       │
    │  Identity Toolkit REST: runtime identity sign-in/refresh   └────────────────────────────────────────────┘
    └─ Firestore REST (runtime ID token; rules apply) ─────────────────────────────▲
@@ -93,11 +93,10 @@ to 45 s, stale after 120 s). A run that was never closed is labelled stale for d
 
 ## Notebook 04: Gemma 3 1B IT on Stokastisk (2×T4)
 Original `google/gemma-3-1b-it` safetensors at a pinned revision, loaded as **float32**: the T4 has no native BF16 and the engine refuses FP16
-for Gemma 3. No quantized or substitute model is used. In float32 the published build 5 cannot start this model on a T4 (global attention
-needs 81920 bytes of shared memory; limit 65536), shown by the owner's run of 2026-12-03. `SDK_ARTIFACT="candidate-7rc1"` builds an
-**experimental, unpublished** derivative in the session from the hash-verified build 5, using two hash-pinned files of the Stokastisk
-repository; `"build5"` reproduces the failure. With the candidate, TP1, TP2 and PP2 passed on Kaggle on 2026-12-04 (notebook 04 lineage) and again on
-2026-12-06 (notebooks 06 and 07), including browser Playground jobs. 7rc1 is still experimental and unpublished.
+for Gemma 3. No quantized or substitute model is used. The notebooks install the published Stokastisk **wheel build 7**, which carries the attention change this model needs on a T4 (without it
+global FP32 attention asks for 81920 bytes of shared memory; the limit is 65536). TP1, TP2 and PP2 passed on Kaggle on 2026-12-04 and
+2026-12-06, including browser Playground jobs, with the candidate `7rc1`, which differs from build 7 only in the build tag and file
+manifest. Build 7's own bytes and the regenerated notebooks have not been run on Kaggle.
 
 | Mode | Layout | Proof required for PASS |
 |---|---|---|
@@ -120,7 +119,7 @@ A deterministic failure (kernel shared memory, model configuration refusal) is r
 configuration and GPUs and not re-run unless `RETRY_FAILED=True`; a PASS is never reused.
 
 ## Notebooks 05-07 (stepped TP1 / TP2 / PP2)
-05 is the unattended Qwen2.5 regression of 7rc1 (no secrets). 06 (finite acceptance windows) and 07 (timed interactive serving) serve Gemma 3
+05 is the unattended Qwen2.5 regression of build 7 (no secrets). 06 (finite acceptance windows) and 07 (timed interactive serving) serve Gemma 3
 one layout at a time; no variable is edited. All three passed on Kaggle 2×T4 on 2026-12-06 with connector `2b94aff` ([TEST_REPORT](TEST_REPORT.md)).
 
 **Notebook 03 closeout (2026-12-03).** `END_TO_END_PASS` with five browser jobs; production re-checked read-only on 2026-12-04. Details:

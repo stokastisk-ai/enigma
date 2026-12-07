@@ -27,7 +27,7 @@ firebase emulators:exec --only auth,firestore --project demo-enigma \
 # rules + connector + browser suite on the emulators (run `npm --prefix apps/web run build:e2e` first)
 cd apps/web && npm ci && npm run typecheck && npm run lint && npm run test:unit && npx next build   # -> apps/web/out
 ```
-Mock data is always labelled **Synthetic** in the UI. Real GPU data requires a live notebook in `docs/kaggle/diagnostics/`: 03 (Qwen, build 5), or 04, 06 and 07 (Gemma 3, multi-GPU, experimental candidate).
+Mock data is always labelled **Synthetic** in the UI. Real GPU data requires a live notebook in `docs/kaggle/diagnostics/`: 03 (Qwen) or 04, 06 and 07 (Gemma 3, multi-GPU). All install Stokastisk wheel build 7.
 
 **GPU policy:** only your user-launched Kaggle 2× T4 runs inference. There is no cloud GPU and no hosted-model fallback; local tests never initialise a GPU (`tests/conftest.py` blocks it).
 

@@ -10,8 +10,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 D = ROOT / "docs" / "kaggle" / "diagnostics"
-N1, N2, N3 = "01_enigma_kaggle_platform_firebase_diagnostics", "02_stokastisk_build5_kaggle_t4_validation", "03_enigma_stokastisk_build5_firebase_integration"
-N4 = "04_enigma_stokastisk_build5_gemma3_1b_parallel_firebase"
+N1, N2, N3 = "01_enigma_kaggle_platform_firebase_diagnostics", "02_stokastisk_build7_kaggle_t4_validation", "03_enigma_stokastisk_build7_firebase_integration"
+N4 = "04_enigma_stokastisk_build7_gemma3_1b_parallel_firebase"
 LEGACY = re.compile(r"\b(oci|railway|neon|dynamodb|cognito|lambda|caddy|ENIGMA_DIAG_KEY|edx_|enig_rt_[a-z0-9]{8}_[A-Za-z0-9])", re.I)
 
 
@@ -43,8 +43,8 @@ def test_02_is_standalone_and_pins_exact_wheel():
     _, code = cells(N2)
     text = "\n".join(code)
     assert 'VALIDATION_MODE = "standalone"' in text and "ENIGMA_RUNTIME_TOKEN\")" not in text.split("def get_runtime_token")[0]
-    assert "stokastisk-0.1.0-5-cp313-cp313-linux_x86_64.whl" in text
-    assert "fe80d7c36fa78cf8a26feb1e00bb5f1f006ca45a027450353603976320ae0b3e" in text and "38057515" in text
+    assert "stokastisk-0.1.0-7-cp313-cp313-linux_x86_64.whl" in text
+    assert "2c3b0af1c2e8d726f91cde9d2684b6732772bb20a23b938e3e259b0e3f1964f4" in text and "38057907" in text
     assert 'max_model_len=2048' in text and '"TRITON_ATTN"' in text and "Qwen/Qwen2.5-0.5B-Instruct" in text
     assert "mock" not in text.lower().replace("is_mock", "").replace("mock runtime", "")
 

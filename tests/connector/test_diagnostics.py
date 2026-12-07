@@ -31,7 +31,7 @@ from enigma_connector.supervise import ConnectorProcess
 from enigma_connector.vllm_metrics import MAX_METRICS_BYTES, VllmSampler
 
 TOKEN = "enig_rt_abcdefgh_" + "A" * 43
-SHA = "fe80d7c36fa78cf8a26feb1e00bb5f1f006ca45a027450353603976320ae0b3e"
+SHA = "2c3b0af1c2e8d726f91cde9d2684b6732772bb20a23b938e3e259b0e3f1964f4"
 CONNECTOR_DIR = str(Path(__file__).resolve().parents[2] / "connector")
 
 
@@ -261,7 +261,7 @@ def test_cli_nvml_stage_is_refused_on_a_no_gpu_host_before_nvml_is_imported(tmp_
 # --------------------------------------------------------------------------------------------- SDK metadata
 class FakeDist:
     version = "0.1.0"
-    def __init__(self, wheel="Wheel-Version: 1.0\nBuild: 5\nTag: cp313-cp313-linux_x86_64\n", direct=None):
+    def __init__(self, wheel="Wheel-Version: 1.0\nBuild: 7\nTag: cp313-cp313-linux_x86_64\n", direct=None):
         self._f = {"WHEEL": wheel, "direct_url.json": json.dumps(direct) if direct is not None else None}
     def read_text(self, name): return self._f.get(name)
 
@@ -269,7 +269,7 @@ class FakeDist:
 def test_sdk_identity_is_complete_when_the_evidence_exists_and_valid_for_the_api():
     dist = FakeDist(direct={"url": "https://huggingface.co/x.whl", "archive_info": {"hashes": {"sha256": SHA}}})
     ident = collect_sdk_identity("http://127.0.0.1:8000", dist=dist, vllm_version_fn=lambda u: "0.25.1")
-    assert {"stokastisk_version": "0.1.0", "stokastisk_build": "5", "wheel_sha256": SHA, "vllm_version": "0.25.1"}.items() <= ident.items()
+    assert {"stokastisk_version": "0.1.0", "stokastisk_build": "7", "wheel_sha256": SHA, "vllm_version": "0.25.1"}.items() <= ident.items()
     assert ident["python_version"].startswith("3.")
     SdkIdentity(**ident)                                                           # exactly what POST /runtimes/register will validate
 

@@ -200,7 +200,7 @@ if pv == "PLAYGROUND_PASS" and STOP_AFTER_REQUIRED_JOBS and SESSION_MODE == "INT
 '''
 
 SHUTDOWN = r'''# 03-8. Safe shutdown (idempotent): the connector FIRST (it flushes telemetry and marks ITS OWN run 'ended'), then the vLLM server with the
-# build-5-safe orchestration from the reviewed connector. Only processes started by this attempt are signalled. The Playground verdict is taken
+# build-7-safe orchestration from the reviewed connector. Only processes started by this attempt are signalled. The Playground verdict is taken
 # again AFTER stopping, so work interrupted by the shutdown is never reported as anything but a failure.
 # SHUTDOWN HOLD: in INTERACTIVE_PLAYGROUND a still-running connector without PLAYGROUND_PASS is NOT stopped by "Run All".
 STOP_CONNECTOR_NOW = False                     # True = stop now (always honoured, also as the emergency stop in any mode)
@@ -258,7 +258,7 @@ pathlib.Path(f"{ATTEMPT_DIR}/verdicts.json").write_text(redact(json.dumps({"over
 print(json.dumps(layers, indent=1), f"\nOVERALL: {outcome}" + ("" if fin else " (final durable marker NOT acknowledged)"), flush=True)
 '''
 
-INTRO = ("# 03. Enigma × Stokastisk build 5 — Firebase integration (2×T4)\nAccelerator = **GPU T4 x2**, Internet on. Kaggle Secret: "
+INTRO = ("# 03. Enigma × Stokastisk build 7 — Firebase integration (2×T4)\nAccelerator = **GPU T4 x2**, Internet on. Kaggle Secret: "
          "`ENIGMA_RUNTIME_TOKEN` (a REAL runtime key from Enigma → Runtimes). Outbound HTTPS only: the vLLM server stays on 127.0.0.1, nothing is "
          "tunnelled or exposed.\n\n**Order:** 03-1 production readiness (no GPU) → 03-2..03-5 wheel, server, real local inference (TP=1, PP=1, "
          "Triton attention, Qwen2.5-0.5B-Instruct) → 03-6 QUICK_SMOKE (about 1-2 min, event-driven) → **03-7 LIVE_PLAYGROUND**: a supervised "

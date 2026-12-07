@@ -2,8 +2,8 @@
 (imported by scripts/build_kaggle_firebase_notebooks.py; the strings are notebook source).
 
 The pinned vLLM refuses float16 for model type gemma3_text and the T4 (SM75) has no native bfloat16, so this checkpoint runs in float32
-(unquantized). In float32 the immutable build-5 wheel cannot compile the global-attention prefill within the T4's 64 KiB of shared memory
-(81920 bytes), so the notebook runs either build 5 (to reproduce that) or the experimental 7rc1 candidate built in the session from build 5 by a
+(unquantized). In float32 the immutable build-7 wheel cannot compile the global-attention prefill within the T4's 64 KiB of shared memory
+(81920 bytes), which wheel build 7 avoids.
 pinned, reviewed script of the Stokastisk repository. Each result belongs to the artifact it names. The guard against float16 is never bypassed,
 the model type never spoofed and no other model substituted.
 
@@ -15,11 +15,10 @@ INTRO = ("# 04. Enigma × Stokastisk — Gemma 3 1B IT on 2×T4\n"
          "Gemma is gated: open https://huggingface.co/google/gemma-3-1b-it with the account that owns the token and **accept the license** first.\n\n"
          "**Precision:** the original BF16 safetensors are loaded as **float32**. The T4 has no native BF16 and the engine refuses FP16 for Gemma 3. "
          "No quantized or substitute model is ever used.\n\n"
-         "**SDK artifact** (`SDK_ARTIFACT`, 04-0): build 5 cannot start this model on a T4 (global attention needs 81920 bytes of shared memory; "
-         "the limit is 65536). `candidate-7rc1` is an **experimental, unpublished** build derived in-session from build 5 by changing one attention "
-         "source file. `build5` reproduces the failure. A result is evidence only for the artifact that produced it.\n\n"
+         "**SDK:** Stokastisk wheel build 7, which carries the SM75 attention change this model needs on a T4 (global FP32 attention would "
+         "otherwise ask for 81920 bytes of shared memory; the limit is 65536).\n\n"
          "**Run All needs no edits:** kernel check, then TP=1, TP=2 and PP=2 in sequence, benchmark, verified shutdown and evidence export; no "
-         "live connector (notebooks 06 and 07 serve the Playground). The default acknowledges that installing build 5 downgrades "
+         "live connector (notebooks 06 and 07 serve the Playground). The default acknowledges that installing build 7 downgrades "
          "`pydantic-settings` 2.16.3 → 2.16.2 (2.16.3 is a security release): use a disposable session. TP=2 combined with PP=2 needs four "
          "GPUs and a world size the SDK refuses: it is gated.\n\n"
          "A mode is served to Enigma only after its offline proof, serving check and verified shutdown PASSED **in the same session**. A failure that "
@@ -30,9 +29,9 @@ INTRO = ("# 04. Enigma × Stokastisk — Gemma 3 1B IT on 2×T4\n"
 
 CONFIG = r'''# 04-0. Configuration. The defaults are a finite automatic acceptance (Run All, no edits). Values are fixed for the whole attempt.
 SELECTED_MODES = "ALL_SEQUENTIAL"      # "KERNEL_CHECK_ONLY" | "TP1" | "TP2" | "PP2" | "ALL_SEQUENTIAL" | "TP2_PP2_CAPABILITY_CHECK"
-SDK_ARTIFACT = "candidate-7rc1"        # "candidate-7rc1" (experimental, derived from build 5 in this session) | "build5" (published)
+SDK_ARTIFACT = "build7"                # the published wheel installed by 04-3
 LIVE_MODE = "NONE"                     # mode served to the Enigma Playground in 04-12: "TP1" | "TP2" | "PP2" | "NONE"
-ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = True    # set True deliberately: build 5 pins pydantic-settings==2.16.2; Kaggle ships 2.16.3 (a security release)
+ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = True    # set True deliberately: build 7 pins pydantic-settings==2.16.2; Kaggle ships 2.16.3 (a security release)
 REPRODUCE_FP16_REFUSAL = False         # True = also start the engine once in float16 to record its refusal (the installed source is always read)
 RETRY_FAILED = False                   # True = run again a configuration that already failed deterministically on this VM
 DIAGNOSTIC_SERVER_REPRODUCTION = False # True = start a server even after a failed offline proof, only to capture its error; never with the connector
@@ -46,9 +45,8 @@ MAX_NUM_SEQS = 8
 PORT = 8000
 BENCH_MAX_TOKENS, BENCH_ROUNDS, BENCH_CONCURRENCY = 64, 2, 4
 assert LIVE_MODE in ("TP1", "TP2", "PP2", "NONE") and SESSION_MODE in ("FINITE_ACCEPTANCE", "INTERACTIVE_PLAYGROUND")
-assert SDK_ARTIFACT in ("build5", "candidate-7rc1")
 assert not (DIAGNOSTIC_SERVER_REPRODUCTION and LIVE_MODE != "NONE"), "a diagnostic reproduction session never starts the connector"
-assert MODEL_DTYPE == "float32", "build 5 refuses float16 for Gemma 3 and the T4 has no native bfloat16: only float32 can run unmodified"
+assert MODEL_DTYPE == "float32", "build 7 refuses float16 for Gemma 3 and the T4 has no native bfloat16: only float32 can run unmodified"
 # Evidence redaction additionally covers Hugging Face tokens in this notebook.
 _SECRET_RE = re.compile(_SECRET_RE.pattern + r"|\bhf_[A-Za-z0-9]{20,}")
 mark("config", selected=SELECTED_MODES, sdk_artifact=SDK_ARTIFACT, retry_failed=RETRY_FAILED, live=LIVE_MODE, session=SESSION_MODE, dtype=MODEL_DTYPE, max_model_len=MAX_MODEL_LEN,
@@ -69,14 +67,11 @@ verdict("topology", "PASS" if len(GPUS) == 2 and CAPABILITY == (7, 5) else "INCO
         f"{len(GPUS)} GPU(s), compute capability {GPUS[0][3]}, baseline memory {BASELINE_MIB}", gpu_uuids=[g[1] for g in GPUS], capability=GPUS[0][3])
 '''
 
-SDK = r'''# 04-3b. The SDK artifact under test. The two reviewed files come from one pinned commit of the Stokastisk repository and are used only if
-# their SHA-256 matches. For the candidate, the published build-5 file verified in 04-3 is the only input; build 5 itself is never modified.
+SDK = r'''# 04-3b. The SDK installed by 04-3 is the published build 7. Confirm its SM75 attention source and fetch the pinned kernel checker.
 require("install")
 from enigma_connector import experiment
 STOKASTISK_REV = "4257b99cfdd04ba9c9387a23acd693533b1d30ea"
-PINNED = {"sm75_shmem_candidate.py": "c7d7892cefe12848ef39e18c351e54bc1bcfff062ca6ce50dcfdc867d13c8815",
-          "sm75_attention_check.py": "0f4e0ad7522d89a733559c0e851fa603ed7303407c496c765eeaa189f3b21887"}
-CANDIDATE_CONTENT_DIGEST = "4c0b43ded64d83406b0ad3adba1ffb7179bac8cd6eb089dcfb40cc023e47973e"
+PINNED = {"sm75_attention_check.py": "0f4e0ad7522d89a733559c0e851fa603ed7303407c496c765eeaa189f3b21887"}
 PATCHED_MEMBER_SHA256 = "b0dba9779077743376f47614806ae07cf48a4bda40a7bf48c95f2ea0d917c76c"
 SDK_WORK = pathlib.Path(f"/tmp/enigma-sdk/{ATTEMPT}")               # outside /kaggle/working: wheels are never notebook output or evidence
 SDK_WORK.mkdir(parents=True, exist_ok=True)
@@ -88,27 +83,11 @@ except (OSError, ValueError) as e:
 CHECKER = str(SDK_WORK / "sm75_attention_check.py")
 if os.path.exists(wheel_path):
     shutil.move(wheel_path, SDK_WORK / os.path.basename(wheel_path))
-BASE_WHEEL = SDK_WORK / os.path.basename(wheel_path)
-SDK = {"artifact": SDK_ARTIFACT, "build": "5", "sha256": WHEEL_SHA256, "content_digest": None, "patch_sha256": None}
-if SDK_ARTIFACT == "candidate-7rc1":
-    _report = f"{ATTEMPT_DIR}/candidate-build-report.json"
-    r = subprocess.run([sys.executable, "-I", str(SDK_WORK / "sm75_shmem_candidate.py"), str(BASE_WHEEL), str(SDK_WORK / "candidate"), "--report", _report],
-                       capture_output=True, text=True, timeout=600)
-    if r.returncode != 0:
-        verdict("sdk_artifact", "FAIL", f"candidate build failed: {r.stderr[-600:]}")
-    _c = json.load(open(_report))
-    if _c["content_digest"] != CANDIDATE_CONTENT_DIGEST:
-        verdict("sdk_artifact", "FAIL", f"candidate content {_c['content_digest']} differs from the reviewed one")
-    _before = inventory()
-    r = subprocess.run([sys.executable, "-m", "pip", "install", "--no-deps", "--force-reinstall", _c["path"]], capture_output=True, text=True, timeout=600)
-    open(f"{ATTEMPT_DIR}/pip-install-candidate.log", "w").write(r.stdout[-50000:] + r.stderr[-20000:])
-    import importlib.metadata as md
-    _dist = md.distribution("stokastisk")
-    _build = next((l.split(":", 1)[1].strip() for l in (_dist.read_text("WHEEL") or "").splitlines() if l.startswith("Build:")), None)
-    _installed = hashlib.sha256(pathlib.Path(_dist.locate_file("vllm/v1/attention/ops/triton_unified_attention.py")).read_bytes()).hexdigest()
-    if r.returncode != 0 or _build != "7rc1" or _installed != PATCHED_MEMBER_SHA256 or inventory() != _before:
-        verdict("sdk_artifact", "FAIL", f"candidate install: rc={r.returncode}, build={_build}, patched file {_installed[:16]}, other packages changed={inventory() != _before}")
-    SDK = {"artifact": SDK_ARTIFACT, "build": _build, "sha256": _c["sha256"], "content_digest": _c["content_digest"], "patch_sha256": _installed, "base_sha256": WHEEL_SHA256}
+import importlib.metadata as md
+_installed = hashlib.sha256(pathlib.Path(md.distribution("stokastisk").locate_file("vllm/v1/attention/ops/triton_unified_attention.py")).read_bytes()).hexdigest()
+if _installed != PATCHED_MEMBER_SHA256:
+    verdict("sdk_artifact", "FAIL", f"installed attention source {_installed[:16]} is not build 7's")
+SDK = {"artifact": SDK_ARTIFACT, "build": "7", "sha256": WHEEL_SHA256, "patch_sha256": _installed}
 pathlib.Path(f"{ATTEMPT_DIR}/sdk-artifact.json").write_text(json.dumps({**SDK, "stokastisk_rev": STOKASTISK_REV, "files": PINNED}, indent=1))
 verdict("sdk_artifact", "PASS", f"{SDK['artifact']}: installed build {SDK['build']}, wheel sha256 {SDK['sha256'][:16]}", sdk=SDK)
 '''
@@ -231,7 +210,7 @@ verdict("compatibility", "PASS" if COMPAT_REPORT["architecture_registered"] and 
 
 KERNEL = r'''# 04-5b. Focused GPU kernel check (minutes, one T4, its own process): the installed engine's unified-attention kernel for Gemma 3 1B shapes
 # (local and global, prefill and decode), FP16/GQA/Qwen shapes, each against an independent PyTorch reference, with the shared memory the compiled
-# kernel itself reports. With build5 the global FP32 prefill is expected to fail; with the candidate every case must pass.
+# kernel itself reports. Every case must pass.
 require("compatibility", "sdk_artifact")
 _out = unique("attention-gpu", ".json")
 _rep = child([sys.executable, "-B", CHECKER, "--mode", "gpu", "--out", _out], "attention-gpu", gpus="0", timeout=900)
@@ -606,7 +585,7 @@ if globals().get("server") is not None and getattr(server, "_proc", None) is not
 OVERALL = r'''# 04-15. Verdicts and evidence. Run this even after a failure. Layers and modes are reported separately; nothing implies anything else.
 S = lambda k, d="NOT_TESTED": RESULTS.get(k, {}).get("status", d)                                  # noqa: E731
 MATRIX = {"firebase_readiness": "PASS" if S("runtime_identity") == S("runtime_scope") == S("runtime_query") == "PASS" else S("runtime_identity"),
-          "wheel_build5": "PASS" if S("wheel_verified") == S("install") == "PASS" else S("install"),
+          "wheel_build7": "PASS" if S("wheel_verified") == S("install") == "PASS" else S("install"),
           "sdk_artifact": {**(globals().get("SDK") or {}), "installed": S("sdk_artifact")}, "gemma_access": S("model_access"),
           "static_compatibility": S("compatibility"), "gpu_kernel_check": S("kernel_gpu"), "fp16_request": S("fp16_request"), "nccl_preflight": S("nccl")}
 for key in ("TP1", "TP2", "PP2"):

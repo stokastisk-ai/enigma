@@ -20,9 +20,9 @@ import time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "docs" / "kaggle" / "diagnostics"
-NAMES = ("01_enigma_kaggle_platform_firebase_diagnostics", "02_stokastisk_build5_kaggle_t4_validation", "03_enigma_stokastisk_build5_firebase_integration",
-         "04_enigma_stokastisk_build5_gemma3_1b_parallel_firebase", "05_stokastisk_candidate_qwen25_regression_t4",
-         "06_enigma_stokastisk_candidate_tp1_live_health", "07_enigma_stokastisk_interactive_playground")
+NAMES = ("01_enigma_kaggle_platform_firebase_diagnostics", "02_stokastisk_build7_kaggle_t4_validation", "03_enigma_stokastisk_build7_firebase_integration",
+         "04_enigma_stokastisk_build7_gemma3_1b_parallel_firebase", "05_stokastisk_build7_qwen25_regression_t4",
+         "06_enigma_stokastisk_build7_tp1_live_health", "07_enigma_stokastisk_interactive_playground")
 _KEY = re.compile(r"efb1\.[A-Za-z0-9_-]{16,}|(?:enig_rt|edx)_[a-z0-9]{8}_[A-Za-z0-9_-]{10,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")     # runtime key, diagnostic key, AWS key id
 
 
