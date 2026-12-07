@@ -58,7 +58,7 @@ No Cloud Functions, App Hosting, Cloud Run, Cloud Storage or Realtime Database: 
 `conversations/{c}/messages/{m}`, `jobs/{j}/events/{firstSeq}`, `telemetry/{rt}_{batch}`, `diagnostics/{attempt}_{seq}`, `audit/{id}`.
 Composite indexes: `firebase/firestore.indexes.json` (job claim, lease reclaim, telemetry by project/run, conversations, runs, identities).
 
-**Single source of truth.** `firestore.rules` and `firestore.indexes.json` are owned by the private repository
+**Single source of truth.** `firestore.rules` and `firestore.indexes.json` are owned by the repository
 `stokastisk-ai/firebase`; `firebase/` here holds byte-identical copies pinned by `firebase/config-lock.json` (checked by
 `tests/test_firebase_config_lock.py`; the Firebase repository's CI checks the other direction). Hosting is still deployed from here.
 
@@ -133,7 +133,14 @@ dashboard is authoritative. `RESOURCE_EXHAUSTED` is surfaced as "free daily quot
 
 Public accounts: sign-up costs ~4 reads + 6 writes (profile, workspace batch); each prompt costs 1 extra read (admission counter) and its batch
 of 4 writes plus the runtime's stream writes. The per-user cap (default 100 prompts/day) and the 3-runtime cap bound one account's write volume;
-a flood of accounts is bounded by Firebase Auth's own sign-up limits and email verification, and can be cut off with `disable-user`. When a
+a flood of accounts is bounded by Firebase Auth's own sign-up limits and email verification; cutting one off needs `disable-user` and
+`revoke-runtime` for each runtime it created. Telemetry, diagnostic and audit writes are not rate-limited by rules. When a
 daily quota is exhausted, writes fail until 00:00 Pacific; the app shows the quota message and nothing is retried in a loop.
 Firebase App Check is **not enforced**: the Python Kaggle connector has no supported attestation provider, and enforcing it would block
 runtimes. App Check would complement, not replace, Auth + Security Rules.
+
+## What the console's numbers are
+Measured: GPU readings (NVML), running/waiting requests, KV-cache use and token counters (vLLM `/metrics`), per-job TTFT and total time
+(connector clock). Derived: tokens per second (counter differences), dashboard latency quantiles (histogram interpolation), runtime state
+(heartbeat age and run status). Declared by the connector, not detected: TP, PP, assigned GPUs. Not reported: dtype and why a reply ended, so a
+reply cut off at `max_tokens` looks completed. Software identity is self-reported and is not attestation. Unavailable values show as N/A.

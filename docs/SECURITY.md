@@ -16,7 +16,8 @@
 * **Abuse controls (Spark, no server)**: per-user job admission (≥ 2 s gap and ≤ `maxJobsPerDay`, default 100, per UTC day), 3 runtimes per
   self-service account, ≤ 64 events per batch / 5,000 per job / 512 max tokens, 1 workspace. Jobs can only target runtimes in a workspace the
   caller is a member of, so public accounts cannot use shared runtimes. Residual: conversation/audit documents are not rate-limited by rules —
-  mitigated by `disable-user`.
+  `disable-user` stops that person's own writes only; runtime identities they created keep writing until each is revoked
+  (`revoke-runtime`). Telemetry, diagnostic and audit writes are not rate-limited either, and the Spark daily quota is project-wide.
 * **Runtime identities**: each Kaggle runtime signs in as its own Firebase Auth user, bound by `/runtimeIdentities/{uid}` to exactly one
   workspace/project/runtime, mock-or-real, with an expiry. `revoked` is checked on every request (immediate revocation). A runtime cannot read chat
   history, other jobs, other runtimes or other workspaces. No service-account key, Admin SDK credential or owner token is ever placed in Kaggle.
@@ -30,3 +31,7 @@
 * **Web config is public** (it is in the JS bundle); it is not a credential. No secret is ever placed in a `NEXT_PUBLIC_` variable.
 * **App Check** is not enforced (no supported attestation for the Python Kaggle connector; debug tokens are never shipped).
 * **Legacy PostgreSQL** had no RLS policies (authorisation was in FastAPI + SQL functions); that model is retired.
+
+## Data handling
+Prompts, replies and streamed chunks are stored in Firestore (job requests, event batches, conversation messages). Workspace members can read
+them; the project administrator can read and back them up. They are not end-to-end encrypted and nothing deletes them automatically.
