@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { expect, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import { fsList, membersOf, newVerifiedUserWithWorkspace, PROJECT, uniqueEmail } from "./helpers";
 
 /**
@@ -64,6 +65,15 @@ test("a prompt streams to the page, a cut-off reply says so, Stop works, and lat
   await expect(page.getByTestId("msg-user")).toHaveCount(2);                    // the optimistic prompt was replaced, not duplicated
   await expect(page.getByTestId("latency-count")).toContainText("1 successful request");
   for (const phase of ["ttft", "queue_wait", "first_store", "complete"]) await expect(page.getByTestId(`latency-${phase}`)).toContainText(/\d (ms|s)/);
+
+  const download = page.waitForEvent("download");
+  await page.getByTestId("latency-export-json").click();
+  const text = readFileSync(await (await download).path(), "utf8");
+  const exported = JSON.parse(text);
+  expect([exported.schema, exported.sample_count, exported.samples[0].profile, exported.samples[0].connector_version]).toEqual(["enigma-latency-export", 1, "interactive", "0.1.0"]);
+  expect(exported.samples[0].job).toMatch(/^[0-9a-f]{12}$/);
+  expect(text).not.toContain("a long one");
+  expect(text).not.toContain("word0");
 
   await page.waitForTimeout(2100);
   await prompt.fill("slow please");

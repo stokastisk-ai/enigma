@@ -45,14 +45,24 @@ export function useChat(conversationId: string | null, recordLatency = false) {
     if (!conversationId) return;
     let closed = false;
     let stop: () => void = () => {};
-    void watchers().then((w) => {
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
+    const open = () => void watchers().then((w) => {
       if (closed) return;
       stop = w.watchMessages(conversationId, (items) => {
+        failures = 0;
         setStored(items); setLoadingMsgs(false);
         setPending((p) => p.filter((x) => !items.some((m) => m.id === x.id)));
-      }, (e) => { setError(failure(e)); setLoadingMsgs(false); });
+      }, (e) => {
+        setError(failure(e)); setLoadingMsgs(false);
+        if (e.status === 401 || e.status === 403 || e.status === 404) return;
+        stop();                                                          // a failed listener never resumes by itself
+        failures += 1;
+        retry = setTimeout(open, e.status === 429 ? 60_000 : Math.min(30_000, 500 * 2 ** failures));
+      });
     });
-    return () => { closed = true; stop(); stopRef.current(); };        // leaving a conversation stops following its job
+    open();
+    return () => { closed = true; clearTimeout(retry); stop(); stopRef.current(); };   // leaving a conversation stops following its job
   }, [conversationId]);
 
   const follow = useCallback((jobId: string, marks: Marks | null) => {
