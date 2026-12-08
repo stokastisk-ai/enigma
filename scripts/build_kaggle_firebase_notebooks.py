@@ -58,6 +58,8 @@ def _cells(name: str):
 
 
 NB05, NB06 = _cells("nb05_qwen"), _cells("nb06_live")
+NB08 = _cells("nb08_latency")
+N8 = "08_enigma_stokastisk_low_latency"
 
 
 def md(text: str) -> dict:
@@ -485,6 +487,37 @@ def nb_07() -> list[dict]:
     return _stepped_live(N7, NB06.INTRO_07, NB06.CONFIG_EXTRA_07)
 
 
+def nb_08() -> list[dict]:
+    install = _adapt(CELLS["install_wheel"], [("ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = False      # set True deliberately:",
+                                               "ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = True       # set deliberately:")])
+    environment = CELLS["environment"].replace('require("remote_ready")', 'require("runtime_identity", "runtime_scope", "runtime_query", "diag_endpoint")')
+    return [
+        md(NB08.INTRO),
+        code(prelude(N8, "gpu", "firebase", False)),
+        code(NB08.CONFIG),
+        code(CELLS["gpu_helpers"]),
+        code(TRANSPORT),
+        code(NB03.RECORD),
+        md("## 08-1. Connector provenance and runtime key (before any GPU work)"),
+        code(NB03.GATE.replace("notebook 03", "notebook 08").replace("nb03", "nb08").replace("03-", "08-")),
+        md("## 08-2. Environment"),
+        code(environment),
+        md("## 08-3. Install the immutable build-7 wheel"),
+        code(install),
+        md("## 08-4. Part 1: the model alone"),
+        code(NB08.DIRECT),
+        md("## 08-5. Part 2: through Enigma (you send the prompts)"),
+        code(NB08.ENIGMA),
+        md("## 08-6. Results"),
+        code(NB08.REPORT),
+        md("## 08-7. Shutdown (run it also after a failure)"),
+        code("if globals().get('live') is not None and live.running:\n    print(live.stop())"),
+        code(CELLS["build7_safe_shutdown"]),
+        md("## 08-8. Evidence export"),
+        code(CELLS["export"]),
+    ]
+
+
 def notebook(cells: list[dict]) -> dict:
     return {"cells": cells, "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
                                          "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 5}
@@ -492,15 +525,18 @@ def notebook(cells: list[dict]) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--rev", required=True, help="40-hex enigma commit pinned by notebooks 01-03 (pushed to GitHub)")
-    ap.add_argument("--nb04-rev", required=True, help="40-hex enigma commit pinned by notebook 04 (pushed to GitHub)")
-    ap.add_argument("--followup-rev", required=True, help="40-hex enigma commit pinned by notebooks 05-07")
+    ap.add_argument("--latency-rev", help="40-hex enigma commit pinned by notebook 08; builds ONLY notebook 08")
+    ap.add_argument("--rev", help="40-hex enigma commit pinned by notebooks 01-03 (pushed to GitHub)")
+    ap.add_argument("--nb04-rev", help="40-hex enigma commit pinned by notebook 04 (pushed to GitHub)")
+    ap.add_argument("--followup-rev", help="40-hex enigma commit pinned by notebooks 05-07")
     a = ap.parse_args()
-    if not all(re.fullmatch(r"[0-9a-f]{40}", r) for r in (a.rev, a.nb04_rev, a.followup_rev)):
-        raise SystemExit("--rev, --nb04-rev and --followup-rev must be full 40-hex commits")
+    needed = (a.latency_rev,) if a.latency_rev else (a.rev, a.nb04_rev, a.followup_rev)
+    if not all(re.fullmatch(r"[0-9a-f]{40}", r or "") for r in needed):
+        raise SystemExit("give --latency-rev, or all of --rev, --nb04-rev and --followup-rev, as full 40-hex commits")
     OUT.mkdir(parents=True, exist_ok=True)
-    for name, build in ((N1, nb_01), (N2, nb_02), (N3, nb_03), (N4, nb_04), (N5, nb_05), (N6, nb_06), (N7, nb_07)):
-        rev = a.nb04_rev if name == N4 else a.followup_rev if name in (N5, N6, N7) else a.rev
+    todo = ((N8, nb_08),) if a.latency_rev else ((N1, nb_01), (N2, nb_02), (N3, nb_03), (N4, nb_04), (N5, nb_05), (N6, nb_06), (N7, nb_07))
+    for name, build in todo:
+        rev = a.latency_rev if name == N8 else a.nb04_rev if name == N4 else a.followup_rev if name in (N5, N6, N7) else a.rev
         cells = build()
         for c in cells:
             if c["cell_type"] == "code":
