@@ -5,6 +5,7 @@ Offline behaviour: heartbeats/claims retry with jittered backoff; telemetry batc
 from __future__ import annotations
 
 import logging
+import random
 import threading
 import time
 import uuid
@@ -14,6 +15,7 @@ from typing import Any, Callable
 from . import __version__
 from .config import Config
 from .diag import NULL_DIAG, DiagLog
+from .firebase import QuotaExhausted
 from .http import ApiClient, ApiError, AuthError, Transient, backoff_delays
 from .jobs import JobExecutor, StreamingLlm
 from .pacing import ClaimPacer
@@ -114,6 +116,9 @@ class Connector:
                 end("ended" if self.fatal is None else "aborted")
             except Exception as e:                               # noqa: BLE001 - the next registration aborts a left-over active run anyway
                 self.diag.emit("run_end_failed", error=type(e).__name__)
+        close = getattr(getattr(self.api, "s", None), "close", None)
+        if close is not None and not any(t.is_alive() for t in self._threads):
+            close()                                              # pooled connections
 
     def _guard(self, fn):
         def run():
@@ -145,7 +150,8 @@ class Connector:
             except Transient as e:
                 self.stats["heartbeats_failed"] += 1
                 self.diag.emit("heartbeat_failed", error=str(e))
-                if self._wait(next(delays)):
+                pause = self.cfg.heartbeat_interval_s if isinstance(e, QuotaExhausted) else next(delays)
+                if self._wait(pause):
                     return
 
     # ---------------------------------------------------------------- telemetry
@@ -264,14 +270,46 @@ class Connector:
             return "succeeded"
         return "unverified"
 
+    # ---------------------------------------------------------------- profiles and quota
+    def _end_interactive(self, reason: str) -> bool:
+        """Return to the conservative cadences once. True if anything changed."""
+        if self.cfg.profile != "interactive":
+            return False
+        for attr, value in self.cfg.fallback.items():
+            setattr(self.cfg, attr, value)
+        self.cfg.profile = "conservative"
+        self.diag.emit("interactive_profile_ended", reason=reason)
+        log.warning("interactive profile ended (%s): back to the conservative cadence", reason)
+        return True
+
+    def _new_pacer(self) -> ClaimPacer:
+        return ClaimPacer(self.cfg.claim_poll_s, self.cfg.claim_poll_idle_s, self.cfg.claim_hot_window_s)
+
     def _job_loop(self) -> None:
         delays = backoff_delays(0.5, 15.0)
-        pacer = ClaimPacer(self.cfg.claim_poll_s, self.cfg.claim_poll_idle_s, self.cfg.claim_hot_window_s)
+        pacer = self._new_pacer()
+        interactive_until = time.monotonic() + self.cfg.interactive_minutes * 60.0
+        quota_pauses = 0
         while not self.stop_event.is_set():
+            if self.cfg.profile == "interactive" and time.monotonic() >= interactive_until and self._end_interactive("time limit"):
+                pacer = self._new_pacer()
             try:
+                t_claim = time.monotonic()
                 r = self.api.post("/api/v1/jobs/claim", {"lease_seconds": self.cfg.lease_seconds})
+                claim_ms = (time.monotonic() - t_claim) * 1000.0
                 self.diag.emit("claim_ok", job=bool(r.get("job")))
                 delays = backoff_delays(0.5, 15.0)
+                quota_pauses = 0
+            except QuotaExhausted as e:                           # Spark quota: pause long, tell the operator why, never hammer it
+                if self._end_interactive("Firestore quota exhausted"):
+                    pacer = self._new_pacer()
+                quota_pauses += 1
+                pause = max(e.retry_after_s or 0.0, min(300.0, 60.0 * quota_pauses)) * random.uniform(1.0, 1.2)
+                self.diag.emit("quota_exhausted", pause_s=round(pause))
+                log.warning("Firestore quota exhausted: job polling paused for %.0f s (daily quotas reset around midnight US Pacific time)", pause)
+                if self._wait(pause):
+                    return
+                continue
             except Transient:
                 if self._wait(next(delays)):
                     return
@@ -293,6 +331,7 @@ class Connector:
                     return
                 continue
             job_id = str(job.get("job_id", ""))
+            job["claim_ms"] = claim_ms
             tokens_before = self._generation_tokens()
             self.diag.emit("local_inference_started", job_id=job_id, attempt=job.get("attempt"), run_id=self.run_id)
             try:

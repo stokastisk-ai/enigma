@@ -11,7 +11,7 @@ import {
 import { createUserWithEmailAndPassword, getAuth, signOut } from "firebase/auth";
 import { deleteApp } from "firebase/app";
 import { auth, db, firebaseConfig, secondaryApp } from "./client";
-import { live } from "./live";
+import { live, onDrop } from "./live";
 import { bucketGpu, downsample, GPU_FIELDS, runSummary, vllmPoints } from "./series";
 import { nextJobCount, onboardingDecision, selfProfile, slugFor, type Profile } from "../auth/onboarding";
 import { classifyFirestoreError } from "../errors";
@@ -23,7 +23,7 @@ export class RouteError extends Error {
 
 const RANGES: Record<string, number> = { "5m": 300, "15m": 900, "1h": 3600, "6h": 21600, "24h": 86400, "7d": 604800 };
 const MAX_TELEMETRY_DOCS = 500;
-const JOB_DEADLINE_S = 600;
+export const JOB_DEADLINE_S = 600;
 
 const iso = (v: unknown): string | null => toDate(v)?.toISOString() ?? null;
 const date = toDate;
@@ -32,7 +32,8 @@ const uid = () => { const u = auth().currentUser; if (!u) throw new RouteError(4
 // ------------------------------------------------------------------ id -> workspace resolution (paths are workspace-scoped)
 const owner = new Map<string, string>();             // `${kind}:${id}` -> workspaceId, learned from listings
 const remember = (kind: string, id: string, ws: string) => owner.set(`${kind}:${id}`, ws);
-async function wsOf(kind: "projects" | "runtimes" | "conversations" | "jobs" | "runs", id: string): Promise<string> {
+onDrop(() => owner.clear());                         // sign-out / account change: forget what the previous user could see
+export async function wsOf(kind: "projects" | "runtimes" | "conversations" | "jobs" | "runs", id: string): Promise<string> {
   const k = owner.get(`${kind}:${id}`);
   if (k) return k;
   for (const w of await myWorkspaces()) {
@@ -91,7 +92,7 @@ async function workspaceRuntimes(ws: string) {
 }
 
 /** Any Firestore/SDK error -> a categorised RouteError with a short message and bounded, sanitised technical details (never a raw URL dump). */
-function toRouteError(e: unknown): RouteError {
+export function toRouteError(e: unknown): RouteError {
   if (e instanceof RouteError) return e;
   const c = classifyFirestoreError((e as { code?: string })?.code ?? "", (e as Error)?.message ?? "");
   return new RouteError(c.status, c.code, c.message, c.extra);
@@ -291,7 +292,10 @@ function runView(id: string, d: DocumentData) {
 
 async function messages(ws: string, conv: string) {
   const rows = await liveDocs(`msgs:${ws}:${conv}`, query(collection(db(), `workspaces/${ws}/conversations/${conv}/messages`), orderBy("createdAt"), limitToLast(200)));
-  return rows.map((m) => ({ id: m.id, role: m.get("role"), content: m.get("content"), job_id: m.get("jobId") ?? null, created_at: iso(m.get("createdAt")) ?? new Date().toISOString(), meta: m.get("meta") ?? {} }));
+  return rows.map(messageView);
+}
+export function messageView(m: QueryDocumentSnapshot<DocumentData>) {
+  return { id: m.id, role: m.get("role"), content: m.get("content"), job_id: m.get("jobId") ?? null, created_at: iso(m.get("createdAt")) ?? new Date().toISOString(), meta: m.get("meta") ?? {} };
 }
 
 /**
@@ -338,14 +342,18 @@ async function submitJob(ws: string, conv: string, body: Record<string, unknown>
   const runtimeId = String(body.runtime_id ?? "");
   if (!content || content.length > 16000) throw new RouteError(422, "prompt_too_long", "prompt must be 1-16000 characters");
   if (!idem || !/^[A-Za-z0-9_-]{8,128}$/.test(idem)) throw new RouteError(422, "idempotency_key", "missing idempotency key");
-  const existing = await getDoc(doc(db(), `workspaces/${ws}/jobs/${idem}`)).catch(() => null);
+  // independent reads, together: one round trip instead of four
+  const [existing, rt, convDoc, prof] = await Promise.all([
+    getDoc(doc(db(), `workspaces/${ws}/jobs/${idem}`)).catch(() => null),
+    getDoc(doc(db(), `workspaces/${ws}/runtimes/${runtimeId}`)),
+    getDoc(doc(db(), `workspaces/${ws}/conversations/${conv}`)),
+    getDoc(doc(db(), `users/${me}`)),
+  ]);
   if (existing?.exists()) {
     if (existing.get("conversationId") !== conv) throw new RouteError(409, "idempotency_conflict", "idempotency key reused for another conversation");
     remember("jobs", idem, ws);
     return { job_id: idem, status: existing.get("status"), idempotent: true };
   }
-  const rt = await getDoc(doc(db(), `workspaces/${ws}/runtimes/${runtimeId}`));
-  const convDoc = await getDoc(doc(db(), `workspaces/${ws}/conversations/${conv}`));
   if (!rt.exists() || !convDoc.exists() || rt.get("projectId") !== convDoc.get("projectId") || rt.get("disabled")) throw new RouteError(404, "runtime_not_found", "runtime not found", { category: "runtime_not_found" });
   const st = runtimeStatus(rt.data(), Date.now(), await activeRun(ws, rt.data())).status;
   if (st !== "online" && st !== "stale") throw new RouteError(409, "runtime_offline", `runtime is ${st.replace("_", " ")}`, { runtime_status: st, category: "runtime_offline" });
@@ -367,7 +375,6 @@ async function submitJob(ws: string, conv: string, body: Record<string, unknown>
     assistantMessageId: null, userMessageId: `u_${idem}` });
   b.set(doc(db(), `workspaces/${ws}/conversations/${conv}/messages/u_${idem}`), { role: "user", content, jobId: idem, meta: {}, createdAt: serverTimestamp() });
   b.update(doc(db(), `workspaces/${ws}/conversations/${conv}`), { updatedAt: serverTimestamp(), runtimeId });
-  const prof = await getDoc(doc(db(), `users/${me}`));
   const count = nextJobCount((prof.data() ?? {}) as { jobDay?: number; jobsToday?: number; maxJobsPerDay?: number });
   if (!count) throw new RouteError(429, "daily_limit", `You reached today's limit of ${prof.get("maxJobsPerDay") ?? 100} prompts. It resets at 00:00 UTC.`);
   b.update(doc(db(), `users/${me}`), { lastJobAt: serverTimestamp(), ...count });   // admission control, enforced by the rules

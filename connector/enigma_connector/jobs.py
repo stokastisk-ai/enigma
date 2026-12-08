@@ -15,9 +15,10 @@ import threading
 import time
 from typing import Any, Callable, Iterator, Protocol
 
+from . import __version__
 from .config import Config
 from .http import ApiClient, ApiError, AuthError, Transient
-from .sse import USAGE_SOURCE, TokenUsage, alternating_turns, stream_chat_with_usage
+from .sse import USAGE_SOURCE, Finish, TokenUsage, alternating_turns, stream_chat_with_usage
 
 log = logging.getLogger("enigma.jobs")
 MAX_EVENTS_PER_REQUEST = 64
@@ -26,9 +27,9 @@ COMPLETE_RETRY_DELAYS_S = (0.5, 1.0, 2.0, 4.0)       # /complete is idempotent (
 
 
 class StreamingLlm(Protocol):
-    """Yields content deltas (``str``) and optionally one final :class:`TokenUsage` reported by the server."""
+    """Yields content deltas (``str``), then optionally :class:`Finish` and :class:`TokenUsage` as reported by the server."""
 
-    def stream(self, messages: list[dict], *, max_tokens: int, temperature: float, model: str | None) -> Iterator[str | TokenUsage]: ...
+    def stream(self, messages: list[dict], *, max_tokens: int, temperature: float, model: str | None) -> Iterator[str | Finish | TokenUsage]: ...
 
 
 class StokastiskLlm:
@@ -112,7 +113,7 @@ class JobExecutor:
                     for delta in gen:
                         if stop.is_set():
                             break
-                        q.put(("usage" if isinstance(delta, TokenUsage) else "delta", delta, self.mono()))
+                        q.put(("usage" if isinstance(delta, TokenUsage) else "finish" if isinstance(delta, Finish) else "delta", delta, self.mono()))
                 finally:
                     close = getattr(gen, "close", None)
                     if close:
@@ -127,6 +128,11 @@ class JobExecutor:
         pending: list[str] = []
         chunks = 0
         usage: TokenUsage | None = None
+        finish: str | None = None
+        commit_ms: list[float] = []           # time to acknowledge each batch (this process's monotonic clock)
+        first_commit_ms: float | None = None  # first content from the model -> that content acknowledged as stored
+        send_retries = 0
+        quota_waits = 0
         t_first: float | None = None
         last_flush = last_send = t_start
         first_flushed = False
@@ -136,7 +142,7 @@ class JobExecutor:
         done = False
 
         def flush(force_keepalive: bool = False) -> None:
-            nonlocal seq, pending, last_flush, last_send, first_flushed, cancelled, offline_since
+            nonlocal seq, pending, last_flush, last_send, first_flushed, cancelled, offline_since, first_commit_ms, send_retries, quota_waits
             if pending:
                 unacked.append({"event_seq": seq, "kind": "delta", "text": "".join(pending), "chunk_count": len(pending)})   # chunks, NOT tokens: the stream does not report token counts
                 seq += 1
@@ -148,23 +154,37 @@ class JobExecutor:
                 seq += 1
             if not unacked:
                 return
+            has_text = any(e["kind"] == "delta" for e in unacked)
             try:
+                t_send = self.mono()
                 res = self._send(job_id, unacked)
                 offline_since = None
+                quota_waits = 0
                 last_send = self.mono()
+                if len(commit_ms) < 512:
+                    commit_ms.append((last_send - t_send) * 1000.0)
+                if has_text and first_commit_ms is None and t_first is not None:
+                    first_commit_ms = (last_send - t_first) * 1000.0
                 if res["cancel"] and not cancelled:
                     cancelled = True
                     stop.set()
-            except Transient:
+            except Transient as e:
+                send_retries += 1
                 offline_since = offline_since or self.mono()
                 if self.mono() - offline_since > 2 * self.cfg.lease_seconds:
                     raise _Aborted("offline_too_long") from None
-                self.sleep(0.2)
+                if hasattr(e, "retry_after_s"):                     # quota exhausted: retrying every 200 ms would only prolong it
+                    quota_waits += 1
+                    self.sleep(min(15.0, max(e.retry_after_s or 0.0, 2.0 ** quota_waits)))
+                else:
+                    self.sleep(0.2)
 
         try:
             while not done:
+                # with text waiting, wake exactly when its batch window closes, even if the model has gone quiet
+                wait = self.cfg.flush_interval_s if not pending else max(0.001, last_flush + self.cfg.flush_interval_s - self.mono())
                 try:
-                    kind, val, t = q.get(timeout=self.cfg.flush_interval_s)
+                    kind, val, t = q.get(timeout=wait)
                 except queue.Empty:
                     kind, val, t = None, None, self.mono()
                 if kind == "delta":
@@ -175,6 +195,8 @@ class JobExecutor:
                     chunks += 1
                 elif kind == "usage":
                     usage = val
+                elif kind == "finish":
+                    finish = val.reason
                 elif kind == "error":
                     failure = val
                     done = True
@@ -213,6 +235,16 @@ class JobExecutor:
             result: dict[str, Any] = {"ttft_ms": (t_first - t_start) * 1000.0 if t_first is not None else None, "e2e_ms": e2e, "stream_chunks": chunks,
                                       "model": req.get("model"), "tp": self.cfg.tp, "pp": self.cfg.pp, "max_model_len": self.cfg.max_model_len,
                                       "is_mock": self.is_mock}
+            if finish is not None:
+                result["finish_reason"] = finish
+            if self.cfg.timing:                          # bounded summary, written once with the completion: no per-span writes
+                ordered = sorted(commit_ms)
+                timing = {"schema": 1, "claim_ms": job.get("claim_ms"), "first_content_ms": result["ttft_ms"], "first_commit_ms": first_commit_ms,
+                          "commits": len(ordered), "commit_p50_ms": ordered[len(ordered) // 2] if ordered else None,
+                          "commit_max_ms": ordered[-1] if ordered else None, "send_retries": send_retries,
+                          "flush_interval_ms": self.cfg.flush_interval_s * 1000.0, "profile": self.cfg.profile,
+                          "http": getattr(getattr(self.api, "s", None), "http_name", None), "connector_version": __version__}
+                result["timing"] = {k: v for k, v in timing.items() if v is not None}
             if t_first is not None and chunks > 1 and t_end > t_first:
                 result["chunks_per_s"] = (chunks - 1) / (t_end - t_first)
             if usage is not None:                       # server-reported for THIS request; absent stays "not reported"

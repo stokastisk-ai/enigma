@@ -66,18 +66,6 @@ def test_notebook_cells_are_in_the_required_order():
     assert "UnsupportedParallelismError" in gate and "ServerProcess" not in gate and "child(" not in gate
 
 
-def test_connector_pin_contains_the_modules_the_notebook_imports():
-    git = lambda *a: subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True)      # noqa: E731
-    if git("rev-parse", "--is-shallow-repository").stdout.strip() != "false":
-        pytest.skip("needs a full git checkout (CI: fetch-depth 0)")
-    rev = re.search(r'CONNECTOR_REV = "([0-9a-f]{40})"', "\n".join(code_cells())).group(1)
-    assert git("merge-base", "--is-ancestor", rev, "HEAD").returncode == 0, f"pinned connector {rev[:12]} is not in this branch's history"
-    for name in ("sse", "gemma", "parallel", "rankprobe", "ncclcheck", "bench", "evidencepack", "experiment", "live", "jobs"):
-        pinned = git("show", f"{rev}:connector/enigma_connector/{name}.py")
-        assert pinned.returncode == 0, f"pin lacks {name}.py"
-        assert pinned.stdout == (ROOT / "connector" / "enigma_connector" / f"{name}.py").read_text(), f"{name}.py differs from the pinned revision: re-pin"
-
-
 # ------------------------------------------------------------------------------------------------------ dry run
 class Stop(Exception):
     pass

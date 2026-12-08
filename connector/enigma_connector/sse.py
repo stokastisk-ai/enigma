@@ -25,6 +25,12 @@ class UpstreamError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class Finish:
+    """Why the server ended the reply: ``stop``, ``length`` (the token limit cut it off) or ``other``. Absent when not reported."""
+    reason: str
+
+
+@dataclass(frozen=True)
 class TokenUsage:
     prompt_tokens: int
     completion_tokens: int
@@ -57,7 +63,7 @@ def alternating_turns(messages: list[dict]) -> list[dict]:
 
 
 def stream_chat_with_usage(base_url: str, model: str, messages: list[dict], *, max_tokens: int, temperature: float,
-                           timeout: float) -> Iterator[str | TokenUsage]:
+                           timeout: float) -> Iterator[str | Finish | TokenUsage]:
     body = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature, "stream": True,
             "stream_options": {"include_usage": True}}
     req = urllib.request.Request(base_url.rstrip("/") + "/v1/chat/completions", data=json.dumps(body).encode(),
@@ -70,6 +76,7 @@ def stream_chat_with_usage(base_url: str, model: str, messages: list[dict], *, m
     except (urllib.error.URLError, OSError):
         raise UpstreamError("could not reach the model server") from None
     usage: TokenUsage | None = None
+    finish: str | None = None
     with response:
         for raw in response:
             line = raw.decode("utf-8", "replace").strip()
@@ -77,6 +84,8 @@ def stream_chat_with_usage(base_url: str, model: str, messages: list[dict], *, m
                 continue
             payload = line[5:].strip()
             if payload == "[DONE]":                                            # the first terminal marker ends the stream
+                if finish is not None:
+                    yield Finish(finish)
                 if usage is not None:
                     yield usage
                 return
@@ -97,6 +106,9 @@ def stream_chat_with_usage(base_url: str, model: str, messages: list[dict], *, m
             first = choices[0] if isinstance(choices, list) else None
             if not isinstance(first, dict):
                 raise UpstreamError("a stream event has malformed choices")
+            reason = first.get("finish_reason")
+            if isinstance(reason, str) and reason:
+                finish = reason if reason in ("stop", "length") else "other"
             delta = (first.get("delta") or {}).get("content")
             if isinstance(delta, str) and delta:
                 yield delta

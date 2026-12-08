@@ -1,137 +1,146 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiFailure, newKey } from "@/lib/api";
-import { TERMINAL, type JobEvent, type JobView, type Message } from "@/lib/types";
+import { buildSample, record, type Marks } from "@/lib/latency";
+import { applyEvents, isComplete, newAssembly } from "@/lib/stream";
+import { TERMINAL, type JobView, type Message } from "@/lib/types";
+import type { JobState } from "@/lib/firebase/watch";
 
-export type Transport = "idle" | "polling";
+export type Transport = "idle" | "live";
 export type Live = {
   jobId: string; status: JobView["status"]; text: string; chunks: number; startedAt: number; firstTokenAt: number | null; attempt: number;
   result: JobView["result"]; errorCode: string | null; errorMessage: string | null; reconnecting: boolean; transport: Transport;
 };
 export type SendParams = { runtimeId: string; content: string; maxTokens: number; temperature: number };
 
-const POLL_FAST = 400;
+const watchers = () => import("@/lib/firebase/watch");
+const failure = (e: { status: number; code: string; message: string; extra?: Record<string, unknown> }) => new ApiFailure(e.status, e.code, e.message, undefined, e.extra ?? {});
 
 /**
  * Streaming chat for one conversation.
- *  - Deltas are applied strictly in event_seq order, de-duplicated (Realtime + polling can both deliver), and a `reset` event clears the
- *    partial text of an abandoned attempt.
- *  - Authenticated polling of `after_seq` is the transport.
- *  - The persisted assistant message replaces the live bubble once the job is terminal.
+ *  - The job document and its event batches are Firestore listeners; deltas are applied strictly in sequence order and de-duplicated.
+ *  - The message list is its own listener, so history is reconciled without touching the streamed text.
+ *  - A listener that fails for a transient reason is reopened with back-off; the sequence cursor survives, so nothing is repeated.
+ *  - The persisted assistant message replaces the live bubble once it arrives.
  */
-export function useChat(conversationId: string | null) {
-  const [messages, setMessages] = useState<Message[]>([]);
+export function useChat(conversationId: string | null, recordLatency = false) {
+  const [stored, setStored] = useState<Message[]>([]);
+  const [pending, setPending] = useState<Message[]>([]);
   const [live, setLive] = useState<Live | null>(null);
   const [error, setError] = useState<ApiFailure | null>(null);
   const [sending, setSending] = useState(false);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
 
-  const seqRef = useRef(0);               // highest contiguous event_seq applied
-  const buf = useRef<Map<number, JobEvent>>(new Map());   // out-of-order events waiting for their predecessors
-  const textRef = useRef("");
-  const chunksRef = useRef(0);
-  const jobRef = useRef<string | null>(null);
   const stopRef = useRef<() => void>(() => {});
   const lastSend = useRef<SendParams | null>(null);
   const convRef = useRef(conversationId);
+  const marksRef = useRef<{ jobId: string; marks: Marks } | null>(null);
   const [hasLastSend, setHasLastSend] = useState(false);
   const [prevId, setPrevId] = useState(conversationId);
   // Reset per-conversation state while rendering (React's recommended pattern) instead of in an effect.
-  if (prevId !== conversationId) { setPrevId(conversationId); setLive(null); setError(null); setMessages([]); setLoadingMsgs(!!conversationId); }
+  if (prevId !== conversationId) { setPrevId(conversationId); setLive(null); setError(null); setStored([]); setPending([]); setLoadingMsgs(!!conversationId); }
   useEffect(() => { convRef.current = conversationId; }, [conversationId]);
-
-  const loadMessages = useCallback(async (id: string, signal?: AbortSignal) => {
-    const r = await api<{ items: Message[] }>(`conversations/${id}/messages`, { signal });
-    if (convRef.current === id) setMessages(r.items);
-    return r.items;
-  }, []);
 
   useEffect(() => {
     if (!conversationId) return;
-    const ctl = new AbortController();
-    loadMessages(conversationId, ctl.signal).catch((e) => { if ((e as Error).name !== "AbortError") setError(e as ApiFailure); }).finally(() => { if (!ctl.signal.aborted) setLoadingMsgs(false); });
-    return () => { ctl.abort(); stopRef.current(); };        // leaving a conversation stops following its job
-  }, [conversationId, loadMessages]);
+    let closed = false;
+    let stop: () => void = () => {};
+    void watchers().then((w) => {
+      if (closed) return;
+      stop = w.watchMessages(conversationId, (items) => {
+        setStored(items); setLoadingMsgs(false);
+        setPending((p) => p.filter((x) => !items.some((m) => m.id === x.id)));
+      }, (e) => { setError(failure(e)); setLoadingMsgs(false); });
+    });
+    return () => { closed = true; stop(); stopRef.current(); };        // leaving a conversation stops following its job
+  }, [conversationId]);
 
-  const applyEvents = useCallback((events: JobEvent[]) => {
-    for (const e of events) if (e.seq > seqRef.current) buf.current.set(e.seq, e);
-    let advanced = false;
-    // events must be consumed contiguously; anything beyond a gap waits (polling will fill it)
-    while (true) {
-      const next = buf.current.get(seqRef.current + 1);
-      if (!next) break;
-      buf.current.delete(next.seq);
-      seqRef.current = next.seq;
-      if (next.kind === "reset") { textRef.current = ""; chunksRef.current = 0; }
-      else if (next.kind === "delta" && next.text) { textRef.current += next.text; chunksRef.current += 1; }
-      advanced = true;
-    }
-    return advanced;
-  }, []);
-
-  const follow = useCallback((jobId: string, convId: string) => {
+  const follow = useCallback((jobId: string, marks: Marks | null) => {
     stopRef.current();
-    jobRef.current = jobId; seqRef.current = 0; buf.current.clear(); textRef.current = ""; chunksRef.current = 0;
-    let stopped = false;
-    const transport: Transport = "polling";
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let failures = 0;
-    const ctl = new AbortController();
+    const reply = newAssembly();
     const startedAt = Date.now();
     let firstTokenAt: number | null = null;
+    let job: JobState | null = null;
+    let stopped = false;
+    let offline = false;
+    let failures = 0;
+    let unsubscribe: () => void = () => {};
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let catchUp: ReturnType<typeof setTimeout> | undefined;
+    marksRef.current = marks ? { jobId, marks } : null;
 
-    const poll = async () => {
-      if (stopped) return;
-      try {
-        const v = await api<JobView>(`jobs/${jobId}?after_seq=${seqRef.current}`, { signal: ctl.signal });
-        if (stopped) return;
-        failures = 0;
-        const adv = applyEvents(v.events.map((e) => e));
-        if (adv && firstTokenAt === null && textRef.current) firstTokenAt = Date.now();
-        setLive({ jobId, status: v.status, text: textRef.current, chunks: chunksRef.current, startedAt, firstTokenAt, attempt: v.attempt, result: v.result, errorCode: v.error_code, errorMessage: v.error_message, reconnecting: false, transport });
-        if (TERMINAL.includes(v.status) && buf.current.size === 0 && seqRef.current >= v.last_event_seq) {
-          stopped = true;
-          await loadMessages(convId).catch(() => {});
-          setLive((l) => (l ? { ...l, transport: "idle" } : l));
-          return;
-        }
-        timer = setTimeout(poll, POLL_FAST);
-      } catch (e) {
-        if (stopped || (e as Error).name === "AbortError") return;
-        failures += 1;
-        const f = e as ApiFailure;
-        if (f.status === 404 || f.status === 401) { stopped = true; setError(f); return; }
-        setLive((l) => (l ? { ...l, reconnecting: true } : l));
-        timer = setTimeout(poll, Math.min(5000, 500 * 2 ** failures));      // backoff while the network or API is down
+    const close = () => { clearTimeout(retry); clearTimeout(catchUp); unsubscribe(); unsubscribe = () => {}; };
+    const publish = () => {
+      if (stopped || !job) return;
+      if (reply.text && firstTokenAt === null) firstTokenAt = Date.now();
+      const finished = TERMINAL.includes(job.status) && isComplete(reply, job.last_event_seq);
+      setLive({ jobId, status: job.status, text: reply.text, chunks: reply.chunks, startedAt, firstTokenAt, attempt: job.attempt, result: job.result,
+        errorCode: job.error_code, errorMessage: job.error_message, reconnecting: offline, transport: finished ? "idle" : "live" });
+      if (finished) {
+        stopped = true;
+        close();
+        if (marks) record(buildSample(jobId, job.status, { ...marks, done: performance.now() }, job, job.result));
+      } else if (TERMINAL.includes(job.status) && !catchUp) {
+        // the job says it is over but batches are missing: read them once from the server
+        catchUp = setTimeout(() => { void watchers().then((w) => w.readJobEvents(jobId)).then((e) => { applyEvents(reply, e); publish(); }).catch(() => {}); }, 2000);
       }
     };
 
-    setLive({ jobId, status: "pending", text: "", chunks: 0, startedAt, firstTokenAt: null, attempt: 0, result: null, errorCode: null, errorMessage: null, reconnecting: false, transport });
-    void poll();
-    stopRef.current = () => { stopped = true; clearTimeout(timer); ctl.abort(); };
-  }, [applyEvents, loadMessages]);
+    const open = async () => {
+      const w = await watchers();
+      if (stopped) return;
+      unsubscribe = w.watchJob(jobId, {
+        job: (j, isOffline) => { job = j; offline = isOffline && failures === 0 && typeof navigator !== "undefined" && !navigator.onLine; if (!isOffline) failures = 0; publish(); },
+        events: (events) => { if (applyEvents(reply, events) && reply.text) marks?.updates.push(performance.now()); publish(); },
+        error: (e) => {
+          if (stopped) return;
+          close();
+          if (e.status === 401 || e.status === 403 || e.status === 404) { stopped = true; setError(failure(e)); setLive((l) => (l ? { ...l, transport: "idle", reconnecting: false } : l)); return; }
+          failures += 1;
+          offline = true;
+          if (e.status === 429) setError(failure(e));                      // quota: say why, and wait long before trying again
+          setLive((l) => (l ? { ...l, reconnecting: true } : l));
+          retry = setTimeout(() => { void open(); }, e.status === 429 ? 60_000 : Math.min(30_000, 500 * 2 ** failures));
+        },
+      });
+    };
+
+    setLive({ jobId, status: "pending", text: "", chunks: 0, startedAt, firstTokenAt: null, attempt: 0, result: null, errorCode: null, errorMessage: null, reconnecting: false, transport: "live" });
+    void open();
+    stopRef.current = () => { stopped = true; close(); };
+  }, []);
 
   useEffect(() => () => stopRef.current(), []);
+
+  // "On screen" means painted: take the mark in the frame after React committed the first text.
+  const visible = !!live?.text;
+  useEffect(() => {
+    const m = marksRef.current;
+    if (!visible || !m || m.jobId !== live?.jobId || m.marks.firstVisible !== null) return;
+    const frame = requestAnimationFrame(() => { m.marks.firstVisible = performance.now(); });
+    return () => cancelAnimationFrame(frame);
+  }, [visible, live?.jobId]);
 
   const send = useCallback(async (p: SendParams): Promise<boolean> => {
     if (!conversationId || sending) return false;
     setSending(true); setError(null); lastSend.current = p; setHasLastSend(true);
     const key = newKey();
-    setMessages((m) => [...m, { id: `pending-${key}`, role: "user", content: p.content, job_id: null, created_at: new Date().toISOString(), meta: {} }]);
+    const marks: Marks | null = recordLatency ? { submit: performance.now(), ack: null, firstVisible: null, done: null, updates: [] } : null;
+    setPending((m) => [...m, { id: `u_${key}`, role: "user", content: p.content, job_id: key, created_at: new Date().toISOString(), meta: {} }]);
     try {
       const r = await api<{ job_id: string }>(`conversations/${conversationId}/jobs`, {
         method: "POST", headers: { "Idempotency-Key": key },
         body: { runtime_id: p.runtimeId, content: p.content, max_tokens: p.maxTokens, temperature: p.temperature },
       });
-      await loadMessages(conversationId).catch(() => {});
-      follow(r.job_id, conversationId);
+      if (marks) marks.ack = performance.now();
+      if (convRef.current === conversationId) follow(r.job_id, marks);
       return true;
     } catch (e) {
-      setMessages((m) => m.filter((x) => x.id !== `pending-${key}`));      // the prompt was not accepted: do not leave a phantom turn
+      setPending((m) => m.filter((x) => x.id !== `u_${key}`));      // the prompt was not accepted: do not leave a phantom turn
       setError(e as ApiFailure);
       return false;
     } finally { setSending(false); }
-  }, [conversationId, sending, follow, loadMessages]);
+  }, [conversationId, sending, follow, recordLatency]);
 
   const cancel = useCallback(async () => {
     if (!live) return;
@@ -140,6 +149,7 @@ export function useChat(conversationId: string | null) {
   }, [live]);
 
   const retry = useCallback(() => (lastSend.current ? send(lastSend.current) : Promise.resolve(false)), [send]);
-  const running = !!live && !TERMINAL.includes(live.status);
-  return { messages, live, running, error, sending, loadingMsgs, send, cancel, retry, canRetry: hasLastSend && !!live && TERMINAL.includes(live.status) && live.status !== "succeeded", clearError: () => setError(null) };
+  const messages = pending.length ? [...stored, ...pending.filter((p) => !stored.some((m) => m.id === p.id))] : stored;
+  const running = !!live && (!TERMINAL.includes(live.status) || live.transport === "live");
+  return { messages, live, running, error, sending, loadingMsgs, send, cancel, retry, canRetry: hasLastSend && !!live && !running && live.status !== "succeeded", clearError: () => setError(null) };
 }

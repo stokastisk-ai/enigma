@@ -34,8 +34,12 @@ INTERVAL_LIMITS: tuple[tuple[str, float, float, bool], ...] = (
     ("gpu_interval_s", 0.0, 3600.0, False), ("vllm_interval_s", 0.0, 3600.0, False), ("upload_interval_s", 0.0, 3600.0, False),
     ("heartbeat_interval_s", 0.0, 3600.0, False), ("claim_poll_s", 0.01, 60.0, True), ("claim_poll_idle_s", 0.0, 60.0, True),
     ("claim_hot_window_s", 0.0, 3600.0, True), ("flush_interval_s", 0.0, 60.0, False), ("keepalive_s", 0.0, 3600.0, False),
-    ("request_timeout_s", 0.0, 600.0, False), ("stream_read_timeout_s", 0.0, 3600.0, False),
+    ("request_timeout_s", 0.0, 600.0, False), ("stream_read_timeout_s", 0.0, 3600.0, False), ("interactive_minutes", 1.0, 60.0, True),
 )
+
+PROFILES = ("conservative", "interactive")
+# Opt-in, time-bounded: faster pickup and smoother delivery for a short measured session, at several times the Firestore reads.
+INTERACTIVE = {"claim_poll_s": 0.5, "claim_poll_idle_s": 2.0, "flush_interval_s": 0.25}
 
 
 @dataclass
@@ -68,6 +72,10 @@ class Config:
     max_batch_gpu_rows: int = 600
     max_batch_vllm_rows: int = 120
     backend: str = "http"                               # firebase (production, token efb1.*) | http (local FastAPI compatibility)
+    profile: str = "conservative"                       # conservative (default) | interactive (Firebase only, ends after interactive_minutes)
+    interactive_minutes: float = 30.0
+    fallback: dict = field(default_factory=dict)        # cadences to return to when the interactive window or the quota ends
+    timing: bool = False                                # add a bounded latency summary to each job result
 
     @property
     def is_firebase(self) -> bool:
@@ -97,6 +105,10 @@ class Config:
         if gpus and (any(type(g) is not int or not 0 <= g < 64 for g in gpus) or len(set(gpus)) != len(gpus) or len(gpus) != self.tp * self.pp):
             raise ConfigError(f"assigned_gpus must list {self.tp * self.pp} distinct GPU indices (tp={self.tp} x pp={self.pp}), got {gpus}")
         self.assigned_gpus = gpus
+        if self.profile not in PROFILES:
+            raise ConfigError(f"ENIGMA_PROFILE must be one of {', '.join(PROFILES)}")
+        if self.profile == "interactive" and self.backend != "firebase":
+            raise ConfigError("the interactive profile applies to the Firebase backend only")
         if self.mode not in ("stokastisk", "mock"):
             raise ConfigError("mode must be 'stokastisk' or 'mock'")
         lv = urlparse(self.vllm_url)
@@ -122,11 +134,18 @@ class Config:
             cfg.upload_interval_s, cfg.heartbeat_interval_s = 30.0, 60.0
             cfg.claim_poll_s, cfg.claim_poll_idle_s, cfg.claim_hot_window_s = 3.0, 15.0, 120.0
             cfg.flush_interval_s, cfg.keepalive_s = 1.0, 10.0
-        for env_key, attr in (("ENIGMA_HEARTBEAT_S", "heartbeat_interval_s"), ("ENIGMA_UPLOAD_S", "upload_interval_s"), ("ENIGMA_FLUSH_S", "flush_interval_s"),            # keep heartbeats well under the server's online threshold (default 30 s)
+        cfg.profile = (e.get("ENIGMA_PROFILE") or "conservative").strip().lower()
+        cfg.timing = str(e.get("ENIGMA_TIMING", "1" if cfg.profile == "interactive" else "0")).strip() == "1"
+        if cfg.profile == "interactive":
+            cfg.fallback = {k: getattr(cfg, k) for k in INTERACTIVE}
+            for k, v in INTERACTIVE.items():
+                setattr(cfg, k, v)
+        for env_key, attr in (("ENIGMA_INTERACTIVE_MINUTES", "interactive_minutes"), ("ENIGMA_HEARTBEAT_S", "heartbeat_interval_s"), ("ENIGMA_UPLOAD_S", "upload_interval_s"), ("ENIGMA_FLUSH_S", "flush_interval_s"),            # keep heartbeats well under the server's online threshold (default 30 s)
                               ("ENIGMA_CLAIM_POLL_S", "claim_poll_s"), ("ENIGMA_CLAIM_POLL_IDLE_S", "claim_poll_idle_s"), ("ENIGMA_CLAIM_HOT_WINDOW_S", "claim_hot_window_s")):
             if e.get(env_key):
                 try:
                     setattr(cfg, attr, float(e[env_key]))
+                    cfg.fallback.pop(attr, None)                       # an explicit value wins for the whole session
                 except ValueError:
                     raise ConfigError(f"{env_key} must be a number") from None
         for k, v in over.items():

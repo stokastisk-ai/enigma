@@ -28,7 +28,12 @@ export function live<T>(key: string, subscribe: (emit: (v: T) => void, fail: (e:
   return new Promise<T>((ok, bad) => entry.waiters.push({ ok: ok as (v: unknown) => void, bad }));
 }
 
+const dropped = new Set<() => void>();
+/** Run `f` whenever everything is dropped (sign-out): for caches kept next to the listeners. */
+export function onDrop(f: () => void): void { dropped.add(f); }
+
 export function dropLive(prefix = ""): void {
+  if (!prefix) dropped.forEach((f) => f());
   for (const [k, e] of cache) if (k.startsWith(prefix)) { e.unsub?.(); cache.delete(k); }
 }
 

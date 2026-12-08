@@ -1,0 +1,64 @@
+{
+ "TEST_ONLY": "emulator + fake model + assumed network delay; not GPU or production latency",
+ "run_id": "d7a72c85f46c4a6badcf667b97a2d7df",
+ "utc": "2026-12-08T20:28:15+00:00",
+ "label": "candidate-default",
+ "revision": "509aade8dd18629152871b819a6722292a78e7b9",
+ "uncommitted_changes": false,
+ "connector_version": "0.2.0",
+ "python": "3.13.15",
+ "machine": "x86_64",
+ "config": {
+  "profile": "conservative",
+  "claim_poll_s": 3.0,
+  "claim_poll_idle_s": 15.0,
+  "flush_interval_s": 1.0,
+  "rtt_ms": 80.0,
+  "trials": 20,
+  "chunks": 40,
+  "chunk_gap_ms": 40.0,
+  "seed": 7
+ },
+ "outcomes": {
+  "succeeded": 20
+ },
+ "pickup_ms": {
+  "n": 20,
+  "p50": 925.3,
+  "p95": 2788.4,
+  "p99": 3148.9,
+  "max": 3148.9
+ },
+ "first_chunk_to_stored_ms": {
+  "n": 20,
+  "p50": 114.2,
+  "p95": 146.7,
+  "p99": 168.0,
+  "max": 168.0
+ },
+ "stored_batch_gap_ms": {
+  "n": 40,
+  "p50": 656.1,
+  "p95": 1021.3,
+  "p99": 1026.6,
+  "max": 1026.6
+ },
+ "submit_to_done_ms": {
+  "n": 20,
+  "p50": 3155.3,
+  "p95": 4953.3,
+  "p99": 5357.4,
+  "max": 5357.4
+ },
+ "requests_per_job_median": {
+  "get": 2,
+  "query": 2,
+  "commit": 5,
+  "batches": 3
+ },
+ "requests_while_hot_per_minute": {
+  "get": 0.0,
+  "query": 24.0,
+  "commit": 0.0
+ }
+}
