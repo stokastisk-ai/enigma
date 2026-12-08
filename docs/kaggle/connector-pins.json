@@ -1,0 +1,91 @@
+{
+ "schema": 1,
+ "note": "What each Kaggle notebook runs. 'frozen' notebooks keep their pin and digests forever; a 'current' notebook is unexecuted and must match the working tree.",
+ "notebooks": {
+  "01_enigma_kaggle_platform_firebase_diagnostics": {
+   "connector_rev": "4e2d3a06fe6464bf924859f06c94b9ee1681844d",
+   "state": "frozen"
+  },
+  "02_stokastisk_build7_kaggle_t4_validation": {
+   "connector_rev": "4e2d3a06fe6464bf924859f06c94b9ee1681844d",
+   "state": "frozen"
+  },
+  "03_enigma_stokastisk_build7_firebase_integration": {
+   "connector_rev": "4e2d3a06fe6464bf924859f06c94b9ee1681844d",
+   "state": "frozen"
+  },
+  "04_enigma_stokastisk_build7_gemma3_1b_parallel_firebase": {
+   "connector_rev": "2b94aff33a2746e3c4b3000c28c53ff7125b4928",
+   "state": "frozen"
+  },
+  "05_stokastisk_build7_qwen25_regression_t4": {
+   "connector_rev": "2b94aff33a2746e3c4b3000c28c53ff7125b4928",
+   "state": "frozen"
+  },
+  "06_enigma_stokastisk_build7_tp1_live_health": {
+   "connector_rev": "2b94aff33a2746e3c4b3000c28c53ff7125b4928",
+   "state": "frozen"
+  },
+  "07_enigma_stokastisk_interactive_playground": {
+   "connector_rev": "2b94aff33a2746e3c4b3000c28c53ff7125b4928",
+   "state": "frozen"
+  }
+ },
+ "revisions": {
+  "4e2d3a06fe6464bf924859f06c94b9ee1681844d": {
+   "__init__.py": "5cd422cafa268accc287832ba9ddbbc134dac091be944ae3166daec789a7a31a",
+   "__main__.py": "935a1c1166b0c1ea35a82256345000bf2c73ded718d77773bc27a71ecce28f7d",
+   "cli.py": "666c5a6c4eeb73af864916058eef7514b1218a9c72e63e6a088ef16eefba7aa8",
+   "config.py": "9874f90a017cad3eacc0ba46b586821270bdd18bdc798f95bf4a3fc3cd73fb08",
+   "diag.py": "4049eeb0dcaae63cc4bf305f6d1e393671ae4415a0ab640c8c42395e95336299",
+   "firebase.py": "2b3eb6d0a9e50084727b60ad261bad27aab758d906b0f79fcf3035b1b59d8ded",
+   "gpu.py": "3d5610cbaa7b2542598f2fe005c205a08ccf9002c05550a8835fea63991e07f3",
+   "http.py": "bd01bb5a850af210d85c3a787b862e4c435fe858972af49bffcd04427cfa91d3",
+   "identity.py": "0ecb54525ed3810caa9769a110fa182e7d8abe67b92a307bd62ec3433aa6d5ab",
+   "jobs.py": "d162eadea773f66cdeb2cffde3d393fbad18e3202a64575bf477be5282b36f92",
+   "live.py": "30f72b74726c1f147061cb7e616b529143b42b693485eea13dc2c8c924125b42",
+   "localnet.py": "807d45e37dff5177aafca26448269aca93105c8e7745afe520993d4035ace8cb",
+   "mock.py": "8047410eebfe89f40e31bee479728393be79a7c5c64c491a173bafd4db1a8d68",
+   "pacing.py": "436ed811b4422d0842899862046bb8ffe5ed474b61e0586225a7c3c3417d2919",
+   "probe.py": "dd4f96065a559315211302ce4991e3e0171b989ab18ad02bc5df0ee2a827ab6c",
+   "runner.py": "57012574331f041e90ec1d6211729719cd575b88e7aab2e8fa313ae8d718cd87",
+   "serverctl.py": "c81164508a946667f7d163ccb4f76647c2106b9a70390aa3a6ad17b6e3217019",
+   "spool.py": "72a2205a60f9b14d3fae00ba7f3b1102116748e5fd2aa962220a4d8813b31451",
+   "stage_runner.py": "93c455a416906b96bebb95af9c6321da63f562d0e0814486a7d7967f285c8cbe",
+   "supervise.py": "752aab1133aef2518054166c01b6350941af5df635f69c39d63829e22164bc24",
+   "vllm_metrics.py": "87e077d38c5d3eb90d67316f66e98780943b209ca3779d17c8a823736ba1fb29"
+  },
+  "2b94aff33a2746e3c4b3000c28c53ff7125b4928": {
+   "__init__.py": "5cd422cafa268accc287832ba9ddbbc134dac091be944ae3166daec789a7a31a",
+   "__main__.py": "935a1c1166b0c1ea35a82256345000bf2c73ded718d77773bc27a71ecce28f7d",
+   "bench.py": "7f6bd81f566acf2fa15a119b2b2ea4c6988710b1132d8e482ee03a3c0a1db04a",
+   "cli.py": "b7e05c82f9725baf51e2bd9c7cf981f4f26a69b83872d4b3d9ea102e348fb09d",
+   "config.py": "21cbb433e6499b6a2f2abe8e79f4115799b972c8f8d85937ce95583f9f6a9737",
+   "diag.py": "4049eeb0dcaae63cc4bf305f6d1e393671ae4415a0ab640c8c42395e95336299",
+   "evidencepack.py": "1c2f9d915cd799944eaf93075cf5f6f1e4f9fadf0ed0938488e053b586d1ca07",
+   "experiment.py": "220c64d05e656c478108eb351178b308b22283e5aa9204779e48c2b68795996c",
+   "firebase.py": "b3bc57d9de60fd779a7e2242cd815e60b4cb6abbe3483cd3745d6cc033a8c391",
+   "gemma.py": "3da61b223ec9eefcd884f61187b090444b38be3bd1d6a99ff64094b2cf7f8c86",
+   "gpu.py": "3d5610cbaa7b2542598f2fe005c205a08ccf9002c05550a8835fea63991e07f3",
+   "healthcheck.py": "543e8327c6978e98dcb8748e2edab409559f6e0a3c7efbf5edd9a48d38a72ce2",
+   "http.py": "bd01bb5a850af210d85c3a787b862e4c435fe858972af49bffcd04427cfa91d3",
+   "identity.py": "0ecb54525ed3810caa9769a110fa182e7d8abe67b92a307bd62ec3433aa6d5ab",
+   "jobs.py": "a99edf7501379e011bca6970a2c5f036585ba8a040fe3bf552f9c0baddb09459",
+   "live.py": "536375df8da52a7eb3bad7a40542b40b4d31ad694f5a658b0c8c940ebf54681a",
+   "localnet.py": "807d45e37dff5177aafca26448269aca93105c8e7745afe520993d4035ace8cb",
+   "mock.py": "8047410eebfe89f40e31bee479728393be79a7c5c64c491a173bafd4db1a8d68",
+   "ncclcheck.py": "ae20310832ce53ceaa8b3fc0464a776ad3e2922047497cfebbbfee4ccc5f750e",
+   "pacing.py": "436ed811b4422d0842899862046bb8ffe5ed474b61e0586225a7c3c3417d2919",
+   "parallel.py": "2ae30b3ce063366746070fd7f8815a28ff51056cbf8cba0b5d3d6c9a0c68ab20",
+   "probe.py": "dd4f96065a559315211302ce4991e3e0171b989ab18ad02bc5df0ee2a827ab6c",
+   "rankprobe.py": "315e493af3d6cb369a813523ec2c8bef8911adaf3567bcb018a1f730a4e1a96b",
+   "runner.py": "7a62aeb57d0819770bfe428253d2d9ed477f069b4d9e47eff614b887dc22d6a3",
+   "serverctl.py": "c81164508a946667f7d163ccb4f76647c2106b9a70390aa3a6ad17b6e3217019",
+   "spool.py": "72a2205a60f9b14d3fae00ba7f3b1102116748e5fd2aa962220a4d8813b31451",
+   "sse.py": "c38e53bbe2283411bc64d81aa2937db6c425028d38d9760c6535a1ea853373c4",
+   "stage_runner.py": "b4c96e3566efa2a6dfb5e6b7383ab57d153debabbd61be4de58aebcfd59b1b52",
+   "supervise.py": "752aab1133aef2518054166c01b6350941af5df635f69c39d63829e22164bc24",
+   "vllm_metrics.py": "87e077d38c5d3eb90d67316f66e98780943b209ca3779d17c8a823736ba1fb29"
+  }
+ }
+}

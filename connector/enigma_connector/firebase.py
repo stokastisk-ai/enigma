@@ -9,7 +9,7 @@ talks to Cloud Firestore over REST with that user's ID token, so every write is 
 optimistic preconditions (``currentDocument.updateTime``); the Security Rules independently enforce every transition, lease
 fencing (``attempt``), gap-free event order and terminal-state immutability, so a bug here cannot corrupt shared state.
 
-Stdlib only (urllib), like the rest of the connector: nothing extra is installed on Kaggle.
+No required third-party packages. If ``httpx`` is present (it is on Kaggle) connections are reused, see ``transport``.
 """
 from __future__ import annotations
 
@@ -27,16 +27,22 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from .http import ApiError, AuthError, Transient
+from .transport import default_opener, opener_name
 
 TOKEN_PREFIX = "efb1."
 SERVER_TIME = object()                     # sentinel -> setToServerValue REQUEST_TIME (== request.time in the rules)
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 TERMINAL = ("succeeded", "failed", "cancelled", "expired")
 CAP_EVENTS, CAP_TEXT_CHARS, MAX_EVENTS_PER_DOC = 5000, 60000, 64
+RECOVERY_INTERVAL_S = 10.0                 # how often claim() also looks for expired leases of earlier workers (lease: 30 s)
 
 
 class QuotaExhausted(Transient):
     """Firestore RESOURCE_EXHAUSTED (Spark daily quota or rate). Retried with long back-off; never 'fixed' by enabling billing."""
+
+    def __init__(self, message: str, retry_after_s: float | None = None):
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
 
 
 MISSING_INDEX = "missing_index"
@@ -135,7 +141,7 @@ class FirebaseSession:
     """ID-token lifecycle + Firestore REST transport for one runtime identity. Tokens are never logged or repr'd."""
 
     def __init__(self, cred: dict, *, opener: Callable | None = None, timeout: float = 15.0, clock: Callable[[], float] = time.time):
-        self.cred, self._open, self.timeout, self.clock = cred, opener or urllib.request.urlopen, timeout, clock
+        self.cred, self._open, self.timeout, self.clock = cred, opener or default_opener(), timeout, clock
         self._id_token: str | None = None
         self._refresh: str | None = None
         self._exp = 0.0
@@ -152,6 +158,15 @@ class FirebaseSession:
 
     def __repr__(self) -> str:                             # never leak the credential
         return f"FirebaseSession(project={self.cred['p']!r}, runtime={self.cred['r']!r})"
+
+    @property
+    def http_name(self) -> str:
+        return opener_name(self._open)
+
+    def close(self) -> None:
+        close = getattr(self._open, "close", None)
+        if close:
+            close()
 
     # -- raw http
     def _http(self, method: str, url: str, body: Any = None, headers: dict | None = None, form: bool = False) -> dict:
@@ -173,7 +188,11 @@ class FirebaseSession:
                 err = {}
             status, msg = err.get("status", ""), str(err.get("message", ""))
             if e.code == 429 or status == "RESOURCE_EXHAUSTED":
-                raise QuotaExhausted(f"{e.code} RESOURCE_EXHAUSTED") from None
+                try:
+                    after = float((e.headers or {}).get("Retry-After", ""))
+                except (TypeError, ValueError):
+                    after = None
+                raise QuotaExhausted(f"{e.code} RESOURCE_EXHAUSTED", after) from None
             if e.code >= 500 or status in ("UNAVAILABLE", "DEADLINE_EXCEEDED", "ABORTED"):
                 raise Transient(f"{e.code} {status or 'server_error'}") from None
             if _is_missing_index(status, msg):                       # the console URL is dropped: it is long and adds nothing to a log line
@@ -261,10 +280,15 @@ class FirebaseSession:
         return w
 
     def commit(self, writes: list[dict]) -> datetime:
+        return self.commit_results(writes)[0]
+
+    def commit_results(self, writes: list[dict]) -> tuple[datetime, list[str | None]]:
+        """Commit and also return each written document's new ``updateTime`` (None if the server did not report one)."""
         r = self._fs("POST", f"{self.docs_url}:commit", {"writes": writes})
         t = parse_ts(r["commitTime"])
         self.server_offset_s = t.timestamp() - self.clock()                   # keeps lease timestamps inside the rules' window
-        return t
+        results = r.get("writeResults") or []
+        return t, [(results[i] or {}).get("updateTime") if i < len(results) else None for i in range(len(writes))]
 
 
 def _denied(e: Exception) -> bool:
@@ -288,6 +312,7 @@ class FirebaseApi:
         self.base = f"workspaces/{self.ws}"
         self._jobs: dict[str, dict] = {}                 # job_id -> {owner, attempt, text_parts} for leases held by this process
         self._last_sweep = 0.0
+        self._last_recovery = float("-inf")
         self._ident: dict | None = None
         self.on_event: Callable[..., None] | None = None  # set by the Connector: sanitised lifecycle events into its diagnostic log
         self.run_id: str | None = None
@@ -519,9 +544,12 @@ class FirebaseApi:
             pass
         now = self.s.now()
         cands = self.s.query(self.base, "jobs", [("runtimeId", "EQUAL", self.rt), ("status", "EQUAL", "pending")], [("createdAt", "ASCENDING")], limit=5)
-        cands += [j for j in self.s.query(self.base, "jobs", [("runtimeId", "EQUAL", self.rt), ("status", "IN", ["claimed", "running"]),
-                                                              ("leaseExpiresAt", "LESS_THAN", now)], [("leaseExpiresAt", "ASCENDING")], limit=3)
-                  if j["attempt"] < j["maxAttempts"]]
+        # Expired leases are rare, and an empty query still costs a read: look for them on a timer, not on every poll.
+        if time.monotonic() - self._last_recovery >= RECOVERY_INTERVAL_S:
+            self._last_recovery = time.monotonic()
+            cands += [j for j in self.s.query(self.base, "jobs", [("runtimeId", "EQUAL", self.rt), ("status", "IN", ["claimed", "running"]),
+                                                                  ("leaseExpiresAt", "LESS_THAN", now)], [("leaseExpiresAt", "ASCENDING")], limit=3)
+                      if j["attempt"] < j["maxAttempts"]]
         for j in cands:
             path = j["_name"].split("/documents/", 1)[1]
             job_id = path.rsplit("/", 1)[1]
@@ -536,14 +564,18 @@ class FirebaseApi:
             attempt = int(j["attempt"]) + 1
             lease_until = self.s.now() + timedelta(seconds=lease_s)
             try:
-                self.s.commit([self.s.write(path, {"status": "claimed", "attempt": attempt, "leaseOwner": self.cfg.instance_id, "leaseExpiresAt": lease_until,
-                                                   "claimedAt": SERVER_TIME, "firstTokenAt": None}, update_time=j["_updateTime"])])
+                _, (claimed_at,) = self.s.commit_results([self.s.write(path, {"status": "claimed", "attempt": attempt, "leaseOwner": self.cfg.instance_id,
+                                                                              "leaseExpiresAt": lease_until, "claimedAt": SERVER_TIME, "firstTokenAt": None},
+                                                                       update_time=j["_updateTime"])])
             except ApiError as e:
                 if _precondition(e) or _denied(e):
                     continue                                          # lost the race (another worker) or no longer claimable
                 raise
             req = j["request"]
             self._jobs[job_id] = {"owner": self.cfg.instance_id, "attempt": attempt, "parts": [], "text_chars": 0}
+            if claimed_at:                                            # what the document looks like now: the first events() needs no read
+                self._jobs[job_id]["doc"] = {**j, "status": "claimed", "attempt": attempt, "leaseOwner": self.cfg.instance_id,
+                                             "leaseExpiresAt": lease_until, "firstTokenAt": None, "_updateTime": claimed_at}
             self._emit("job_claimed", job_id=job_id, attempt=attempt, runtime_id=self.rt, run_id=self.run_id, project_id=str(j.get("projectId", "")))
             return {"job": {"job_id": job_id, "conversation_id": j["conversationId"], "attempt": attempt, "lease_expires_at": lease_until.isoformat(),
                             "next_event_seq": int(j["lastEventSeq"]) + 1,
@@ -566,12 +598,20 @@ class FirebaseApi:
     def events(self, job_id: str, events: list[dict], lease_seconds: int) -> dict:
         lease_s = min(max(lease_seconds, 5), 110)
         for _ in range(4):                                            # optimistic concurrency: re-read on precondition failure
-            j = self.s.get(self._job_path(job_id))
+            # Hot path: reuse the document as this process last wrote it. The updateTime precondition makes the commit fail if anyone
+            # else (a Stop button, an expiry) changed it since, and the next iteration then reads the real document.
+            held = self._jobs.get(job_id) or {}
+            j = held.pop("doc", None)
+            cached = j is not None and j.get("leaseExpiresAt") is not None and j["leaseExpiresAt"] > self.s.now()
+            if not cached:
+                j = self.s.get(self._job_path(job_id))
             mine = self._held(job_id, j)
             last = int(j["lastEventSeq"])
             evs = sorted(events, key=lambda e: int(e["event_seq"]))
             dups = sum(1 for e in evs if int(e["event_seq"]) <= last)
             fresh = [e for e in evs if int(e["event_seq"]) > last]
+            if cached and (not fresh or int(fresh[0]["event_seq"]) != last + 1):
+                continue                                              # duplicates or a gap are judged against the real document only
             if not fresh:
                 return {"last_event_seq": last, "accepted": 0, "duplicates": dups, "cancel_requested": j["status"] == "cancel_requested"}
             if int(fresh[0]["event_seq"]) != last + 1:
@@ -591,6 +631,8 @@ class FirebaseApi:
                     text_chars += len(e.get("text") or "")
                     parts.append(e.get("text") or "")
             count = int(j["eventCount"]) + len(run)
+            if cached and (count > CAP_EVENTS or text_chars > CAP_TEXT_CHARS):
+                continue
             if count > CAP_EVENTS or text_chars > CAP_TEXT_CHARS:
                 self.s.commit([self.s.write(self._job_path(job_id), {"status": "failed", "finishedAt": SERVER_TIME, "errorCode": "cap_exceeded",
                                                                      "errorMessage": "job output exceeded the event or text cap", "leaseExpiresAt": None}, update_time=j["_updateTime"])])
@@ -604,13 +646,15 @@ class FirebaseApi:
             if has_delta and j.get("firstTokenAt") is None:
                 upd["firstTokenAt"] = SERVER_TIME
             try:
-                self.s.commit([self.s.write(f"{self._job_path(job_id)}/events/{first}", doc, mask=False, exists=False),
-                               self.s.write(self._job_path(job_id), upd, update_time=j["_updateTime"])])
+                _, (_, job_updated) = self.s.commit_results([self.s.write(f"{self._job_path(job_id)}/events/{first}", doc, mask=False, exists=False),
+                                                             self.s.write(self._job_path(job_id), upd, update_time=j["_updateTime"])])
             except ApiError as e:
-                if _precondition(e):
+                if _precondition(e) or (cached and _denied(e)):       # a stale cache can be refused by the rules before the precondition
                     continue
                 raise
             mine["parts"], mine["text_chars"] = parts, text_chars
+            if job_updated:
+                mine["doc"] = {**j, **upd, "firstTokenAt": j.get("firstTokenAt") or ("committed" if has_delta else None), "_updateTime": job_updated}
             if has_delta:
                 self._emit("job_events_committed", job_id=job_id, first_seq=first, last_seq=lastseq, attempt=mine["attempt"])
             return {"last_event_seq": lastseq, "accepted": len(run), "duplicates": dups, "first_new_seq": first,

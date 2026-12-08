@@ -556,3 +556,40 @@ def test_notebook_03_acceptance_window_and_shutdown_cells_with_the_real_live_con
     assert results["playground"]["status"] == expected and results["connector_shutdown"]["status"] == "PASS" and results["server_shutdown"]["status"] == "PASS"
     evidence = json.loads((tmp_path / "job-evidence.json").read_text())
     assert len([j for j in evidence["jobs"] if j["accepted"]]) == prompts
+
+
+def test_streaming_hot_path_writes_without_reading_first_and_stores_finish_reason(world):
+    """Real rules: after a claim each batch is ONE commit; a Stop in between is still seen (the updateTime precondition fails)."""
+    _submit(world, "job-hot-0001")
+    api = FirebaseApi(_cfg(world["token"]))
+    api.post("/api/v1/jobs/claim", {"lease_seconds": 30})
+    calls, real = [], api.s._http
+
+    def counting(method, url, *a, **k):
+        calls.append((method, url.rsplit(":", 1)[-1] if ":commit" in url or ":runQuery" in url else "document"))
+        return real(method, url, *a, **k)
+
+    api.s._http = counting                                                    # type: ignore[method-assign]
+    for seq in (1, 2, 3):
+        r = api.post("/api/v1/jobs/job-hot-0001/events", {"events": [{"event_seq": seq, "kind": "delta", "text": str(seq)}]})
+        assert r["last_event_seq"] == seq and r["cancel_requested"] is False
+    assert calls == [("POST", "commit")] * 3
+    u = _user_session(world)
+    u.commit([u.write(f"workspaces/{WS}/jobs/job-hot-0001", {"status": "cancel_requested", "cancelRequestedAt": SERVER_TIME})])
+    r = api.post("/api/v1/jobs/job-hot-0001/events", {"events": [{"event_seq": 4, "kind": "delta", "text": "4"}]})
+    assert r["cancel_requested"] is True and r["last_event_seq"] == 4
+    api.post("/api/v1/jobs/job-hot-0001/ack-cancel")
+    assert world["admin"].get(f"workspaces/{WS}/conversations/c1/messages/a_job-hot-0001")["content"] == "1234"
+
+
+def test_finish_reason_and_timing_are_accepted_by_the_rules(world):
+    from enigma_connector.sse import Finish
+    _submit(world, "job-fin-0001")
+    api = FirebaseApi(_cfg(world["token"]))
+    claimed = api.post("/api/v1/jobs/claim", {"lease_seconds": 30})["job"]
+    api.cfg.flush_interval_s, api.cfg.timing = 0.01, True
+    assert JobExecutor(api, _EchoLlm(["cut ", "off", Finish("length")]), api.cfg).run(claimed) == "succeeded"
+    a = world["admin"]
+    assert a.get(f"workspaces/{WS}/jobs/job-fin-0001")["result"]["finish_reason"] == "length"
+    meta = a.get(f"workspaces/{WS}/conversations/c1/messages/a_job-fin-0001")["meta"]
+    assert meta["measured"]["finish_reason"] == "length" and meta["measured"]["timing"]["schema"] == 1

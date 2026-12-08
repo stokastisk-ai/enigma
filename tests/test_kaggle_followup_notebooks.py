@@ -168,16 +168,3 @@ def test_05_steps_judge_every_case_and_never_start_the_oversized_one(kernel, mon
     assert len(started) == 8 and "qwen25-coder-7b.TP1" not in started
     assert ns["RESULTS"]["qwen25-coder-7b.TP1"]["status"] == "BLOCKED_INSUFFICIENT_MEMORY"
     assert ns["RESULTS"]["TP2_PP2"]["status"] == "BLOCKED_INSUFFICIENT_GPUS"
-
-
-@pytest.mark.parametrize("name", [N5, N6, N7])
-def test_pin_contains_what_the_notebook_imports(name):
-    import subprocess
-    git = lambda *a: subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True)  # noqa: E731
-    if git("rev-parse", "--is-shallow-repository").stdout.strip() != "false":
-        pytest.skip("needs a full git checkout")
-    rev = re.search(r'CONNECTOR_REV = "([0-9a-f]{40})"', "\n".join(cells(name))).group(1)
-    assert git("merge-base", "--is-ancestor", rev, "HEAD").returncode == 0
-    for module in ("bench", "parallel", "serverctl", "experiment", "ncclcheck", "evidencepack", "healthcheck", "live", "gemma", "rankprobe", "firebase"):
-        pinned = git("show", f"{rev}:connector/enigma_connector/{module}.py")
-        assert pinned.returncode == 0 and pinned.stdout == (ROOT / f"connector/enigma_connector/{module}.py").read_text(), module
