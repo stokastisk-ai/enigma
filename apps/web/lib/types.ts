@@ -8,7 +8,7 @@ export type Runtime = {
   binary_identity_reported: Record<string, string | null>; last_heartbeat_at: string | null; status: RuntimeStatus; heartbeat_age_s: number | null;
 };
 export type Conversation = { id: string; title: string; runtime_id: string | null; updated_at: string };
-export type Measured = { ttft_ms?: number; e2e_ms?: number; stream_chunks?: number; chunks_per_s?: number; prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; token_usage_source?: string; gpus?: number[]; model?: string; tp?: number; pp?: number; max_model_len?: number; is_mock?: boolean };
+export type Measured = { ttft_ms?: number; e2e_ms?: number; stream_chunks?: number; chunks_per_s?: number; prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; token_usage_source?: string; gpus?: number[]; model?: string; tp?: number; pp?: number; max_model_len?: number; is_mock?: boolean; finish_reason?: "stop" | "length" | "other"; timing?: import("./latency").ConnectorTiming };
 export type Message = { id: string; role: "user" | "assistant" | "system"; content: string; job_id: string | null; created_at: string; meta: { measured?: Measured; cancelled?: boolean } };
 export type JobStatus = "pending" | "claimed" | "running" | "succeeded" | "failed" | "cancel_requested" | "cancelled" | "expired";
 export type JobEvent = { seq: number; kind: "delta" | "reset" | "status"; text: string | null };

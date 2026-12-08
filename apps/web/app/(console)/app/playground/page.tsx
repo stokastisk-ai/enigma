@@ -9,6 +9,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { MeasuredLine, MessageBubble, MessageScroller, PromptInput, RichText } from "@/components/enigma/chat-ui";
 import { useConsole } from "@/components/enigma/console-context";
+import { LatencyPanel, useLatencyRecording } from "@/components/enigma/latency-panel";
 import { EmptyState, ErrorState, MockBadge, RuntimeStatusBadge, Spinner, fmt } from "@/components/enigma/status";
 import { useChat } from "@/hooks/use-chat";
 import { usePoll } from "@/hooks/use-poll";
@@ -33,7 +34,7 @@ export default function Playground() {
   const [maxTokens, setMaxTokens] = useState(256);
   const [temperature, setTemperature] = useState(0.2);
 
-  const chat = useChat(convId);
+  const chat = useChat(convId, useLatencyRecording());
 
   const newChat = useCallback(async () => {
     if (!c.project) return;
@@ -86,7 +87,7 @@ export default function Playground() {
         <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-sm">
           <Button variant="outline" size="xs" className="lg:hidden" onClick={newChat} disabled={!c.canWrite}>New chat</Button>
           {rt ? <><RuntimeStatusBadge status={rt.status} /><span className="min-w-0 truncate text-muted-foreground" title={`runtime ${rt.id} · project ${rt.project_id}`}>{rt.name} ({shortId(rt.id)}){rt.served_model ? ` · ${rt.served_model}` : ""}</span>{rt.is_mock ? <MockBadge /> : null}</> : <span className="text-muted-foreground">No runtime</span>}
-          {live ? <Badge variant="outline" className="ml-auto" data-testid="transport">{live.transport === "polling" ? "Polling" : "Idle"}</Badge> : null}
+          {live ? <Badge variant="outline" className="ml-auto" data-testid="transport">{live.transport === "live" ? "Live" : "Idle"}</Badge> : null}
         </div>
         {offline ? <Alert className="m-3 border-warn/40" data-testid="offline-banner"><AlertTitle>{reason}</AlertTitle><AlertDescription>You can still read earlier conversations. New prompts need a connected runtime.</AlertDescription></Alert>
           : rt?.status === "stale" ? <Alert className="m-3 border-warn/40"><AlertTitle>Runtime heartbeat is late</AlertTitle><AlertDescription>It may be about to disconnect. Prompts are still accepted.</AlertDescription></Alert> : null}
@@ -98,12 +99,12 @@ export default function Playground() {
             const own = chat.running && live?.jobId && m.job_id === live.jobId && m.role === "assistant";
             if (own) return null;                       // while streaming, the live bubble represents this job; once finished the persisted message is shown
             return (
-              <MessageBubble key={m.id} role={m.role} testId={`msg-${m.role}`} footer={m.role === "assistant" ? <>{m.meta.cancelled ? <span className="mr-2 text-warn">Stopped early</span> : null}<MeasuredLine m={m.meta.measured} /></> : undefined}>
+              <MessageBubble key={m.id} role={m.role} testId={`msg-${m.role}`} footer={m.role === "assistant" ? <>{m.meta.cancelled ? <span className="mr-2 text-warn">Stopped early</span> : null}{m.meta.measured?.finish_reason === "length" ? <span className="mr-2 text-warn" data-testid="cut-off">Cut off at the token limit</span> : null}<MeasuredLine m={m.meta.measured} /></> : undefined}>
                 <RichText text={m.content} />
               </MessageBubble>
             );
           })}
-          {live && (liveActive || (live.status !== "succeeded" && !chat.messages.some((m) => m.job_id === live.jobId && m.role === "assistant"))) ? (
+          {live && (liveActive || !chat.messages.some((m) => m.job_id === live.jobId && m.role === "assistant")) ? (
             <MessageBubble role="assistant" streaming={!!liveActive} testId="msg-live" footer={
               <span className="tabular flex flex-wrap gap-x-3" data-testid="live-status">
                 <span>{live.status.replace("_", " ")}</span>
@@ -128,7 +129,7 @@ export default function Playground() {
         <PromptInput onSend={onSend} onCancel={() => void chat.cancel()} running={chat.running} disabled={offline || !c.canWrite || chat.sending || !convId} disabledReason={!c.canWrite ? "Viewers cannot send prompts." : reason} />
       </section>
 
-      <aside className="hidden min-h-0 overflow-y-auto lg:block" aria-label="Request diagnostics">
+      <aside className="hidden min-h-0 flex-col gap-3 overflow-y-auto lg:flex" aria-label="Request diagnostics">
         <Card size="sm" data-testid="diagnostics">
           <CardHeader><CardTitle>Request diagnostics</CardTitle></CardHeader>
           <CardContent className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs tabular">
@@ -148,6 +149,7 @@ export default function Playground() {
             <span className="text-muted-foreground">GPUs detected</span><span>{rt?.capabilities.gpus?.map((g) => g.index).join(", ") || "N/A"}</span>
           </CardContent>
         </Card>
+        <LatencyPanel />
       </aside>
     </div>
   );
