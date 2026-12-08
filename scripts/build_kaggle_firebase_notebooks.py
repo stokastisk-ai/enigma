@@ -488,8 +488,9 @@ def nb_07() -> list[dict]:
 
 
 def nb_08() -> list[dict]:
-    install = _adapt(CELLS["install_wheel"], [("ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = False      # set True deliberately:",
-                                               "ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = True       # set deliberately:")])
+    # the downgrade acknowledgement comes from 08-0 (default False): remove the install cell's own assignment
+    line = next(x for x in CELLS["install_wheel"].splitlines() if x.startswith("ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE = "))
+    install = _adapt(CELLS["install_wheel"], [(line, "# ACKNOWLEDGE_PYDANTIC_SETTINGS_DOWNGRADE is set in 08-0")])
     environment = CELLS["environment"].replace('require("remote_ready")', 'require("runtime_identity", "runtime_scope", "runtime_query", "diag_endpoint")')
     return [
         md(NB08.INTRO),
@@ -504,17 +505,21 @@ def nb_08() -> list[dict]:
         code(environment),
         md("## 08-3. Install the immutable build-7 wheel"),
         code(install),
-        md("## 08-4. Part 1: the model alone"),
+        code(NB08.HELPERS),
+        md("## 08-4. The model alone"),
         code(NB08.DIRECT),
-        md("## 08-5. Part 2: through Enigma (you send the prompts)"),
-        code(NB08.ENIGMA),
-        md("## 08-6. Results"),
+        md("## 08-5. Through Enigma (you send the prompts)"),
+        code(NB08.SESSION),
+        code(NB08.RUN_CONSERVATIVE),
+        code(NB08.RUN_INTERACTIVE),
+        md("## 08-6. Paired replay and results"),
         code(NB08.REPORT),
-        md("## 08-7. Shutdown (run it also after a failure)"),
-        code("if globals().get('live') is not None and live.running:\n    print(live.stop())"),
-        code(CELLS["build7_safe_shutdown"]),
-        md("## 08-8. Evidence export"),
-        code(CELLS["export"]),
+        md("## 08-7. Shutdown"),
+        code(NB08.SHUTDOWN),
+        md("## 08-8. Browser timings"),
+        code(NB08.BROWSER),
+        md("## 08-9. Evidence export"),
+        code(NB08.EXPORT_PREFIX + CELLS["export"]),
     ]
 
 
