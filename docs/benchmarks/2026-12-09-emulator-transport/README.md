@@ -10,6 +10,8 @@ Connection set-up cost is not modelled, so connection reuse does not show here.
 | candidate-default | `509aade` (0.2.0) | 925 / 2788 | 114 / 147 | 656 / 1021 | 3155 / 4953 | 2 / 2 / 5 | 24 |
 | candidate-interactive | `509aade` (0.2.0) | 377 / 599 | 101 / 166 | 249 / 284 | 2507 / 3066 | 2 / 2 / 10 | 108 |
 
+The "0.2.0" label belongs to these commits only; the connector version is 0.1.0 again.
+
 The interactive profile misses the 500 ms p95 pickup goal under this delay, and it queries more and commits more.
 
 Separately, from the developer machine to `firestore.googleapis.com` (5 `curl` requests, not Kaggle): a warm new connection

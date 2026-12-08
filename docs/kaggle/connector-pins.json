@@ -32,7 +32,7 @@
   },
   "08_enigma_stokastisk_low_latency": {
    "connector_rev": "ed0d284f242651161581fba1c90810725c7e25c0",
-   "state": "current"
+   "state": "frozen"
   }
  },
  "revisions": {

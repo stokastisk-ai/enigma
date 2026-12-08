@@ -11,7 +11,11 @@ browser  <--(5) listeners: job + event batches--  Firestore  <--(4) one commit p
 Firestore is the only channel and the only authority. The connector makes outbound HTTPS calls; nothing listens on the GPU host.
 The model stays loaded between prompts. This is about delivery delay, not about how fast the GPU generates.
 
-## Connector 0.2.0
+## Connector 0.1.0 with the transport changes
+
+The connector version is 0.1.0. Commits `ed0d284` to `353caa6` briefly labelled these changes 0.2.0, and the benchmark files of
+2026-12-09 keep that label; builds are told apart by commit, not by version.
+
 
 | Change | Effect |
 |---|---|
@@ -65,6 +69,12 @@ text is kept. Each phase is measured by one clock: this browser, Firestore serve
 subtracted from each other, phases overlap, and percentiles need at least 20 requests before p95 means much. Connector phases
 need `ENIGMA_TIMING=1`.
 
+**Download JSON / Download CSV** save what the tab recorded (at most 100 requests) to a file: durations in milliseconds, each with
+its clock, plus status, profile, connector version, model and layout when reported, and a short hash of the job id. No prompt,
+reply, account or job id. Empty means not observed. Samples are discarded on reload, sign-out and workspace change. *First text
+received* is when the listener delivered it; *on screen* is the animation frame after it was committed to the page; *finished* is
+when the finished job and all its text had arrived.
+
 | Symptom | Look at | Likely cause |
 |---|---|---|
 | Slow first token | Waiting for the runtime | polling cadence; use the interactive profile for the session |
@@ -79,7 +89,7 @@ need `ENIGMA_TIMING=1`.
 
 TEST_ONLY: the real connector against the Firebase emulator, a fake model and an assumed 80 ms per request; 20 trials each. Raw
 files and how to run them again: `docs/benchmarks/2026-12-09-emulator-transport/`. **No GPU or production measurement of
-connector 0.2.0 exists yet**; Kaggle notebook 08 is how to make one.
+this connector exists yet**; Kaggle notebook 08 is how to make one.
 
 ## Decisions
 

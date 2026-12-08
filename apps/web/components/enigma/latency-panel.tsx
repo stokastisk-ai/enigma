@@ -1,10 +1,13 @@
 "use client";
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { fmt } from "@/components/enigma/status";
-import { clearSamples, getSamples, subscribeSamples, summarize, type Sample } from "@/lib/latency";
+import { useConsole } from "@/components/enigma/console-context";
+import { auth } from "@/lib/firebase/client";
+import { onDrop } from "@/lib/firebase/live";
+import { buildExport, clearSamples, getSamples, setScope, subscribeSamples, summarize, toCsv, type Sample } from "@/lib/latency";
 
 const KEY = "enigma.latency";
 const listeners = new Set<() => void>();
@@ -16,9 +19,22 @@ const subscribe = (f: () => void) => { listeners.add(f); return () => { listener
 export const useLatencyRecording = () => useSyncExternalStore(subscribe, read, () => false);
 
 const NONE: Sample[] = [];
+onDrop(clearSamples);                                                         // sign-out
+
+async function download(kind: "json" | "csv") {
+  const data = await buildExport(getSamples());
+  const url = URL.createObjectURL(new Blob([kind === "json" ? JSON.stringify(data, null, 1) : toCsv(data)], { type: kind === "json" ? "application/json" : "text/csv" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `enigma-latency-${data.exported_at.replace(/[:.]/g, "-")}.${kind}`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
 
 export function LatencyPanel() {
   const on = useLatencyRecording();
+  const workspace = useConsole().workspace?.id;
+  useEffect(() => { if (workspace) setScope(`${auth().currentUser?.uid ?? ""}:${workspace}`); }, [workspace]);
   const samples = useSyncExternalStore(subscribeSamples, getSamples, () => NONE);
   const rows = summarize(samples);
   const widest = Math.max(1, ...rows.map((r) => r.last ?? 0));
@@ -32,7 +48,7 @@ export function LatencyPanel() {
         <label className="flex items-center gap-2"><Switch checked={on} onCheckedChange={write} data-testid="latency-toggle" />Record timings in this tab</label>
         {!samples.length ? <p className="text-muted-foreground">{on ? "Send a prompt to record the first request." : "Off. Nothing is recorded."}</p> : (
           <>
-            <p className="text-muted-foreground" data-testid="latency-count">Last request: {newest.status}. Percentiles from {ok} successful request{ok === 1 ? "" : "s"}{ok < 20 ? "; p95 and p99 mean little below 20" : ""}.</p>
+            <p className="text-muted-foreground" data-testid="latency-count">Last request: {newest.status}, at {new Date(newest.at).toLocaleTimeString()}. Percentiles from {ok} successful request{ok === 1 ? "" : "s"}{ok < 20 ? "; p95 and p99 mean little below 20" : ""}.</p>
             <table className="w-full tabular">
               <caption className="sr-only">Time per phase in milliseconds: last request, then 50th, 95th and 99th percentile</caption>
               <thead><tr className="text-left text-muted-foreground"><th scope="col" className="font-normal">Phase</th><th scope="col" className="text-right font-normal">Last</th><th scope="col" className="text-right font-normal">p50</th><th scope="col" className="text-right font-normal">p95</th><th scope="col" className="text-right font-normal">p99</th></tr></thead>
@@ -49,7 +65,11 @@ export function LatencyPanel() {
               </tbody>
             </table>
             <p className="text-muted-foreground">{t ? `Connector ${t.connector_version ?? "?"}, ${t.profile ?? "?"} profile, ${t.http ?? "?"} transport.` : "This runtime did not report connector timings (set ENIGMA_TIMING=1)."} Phases overlap and do not add up.</p>
-            <Button variant="ghost" size="xs" onClick={clearSamples}>Clear</Button>
+            <div className="flex flex-wrap gap-1">
+              <Button variant="outline" size="xs" onClick={() => void download("json")} data-testid="latency-export-json">Download JSON</Button>
+              <Button variant="outline" size="xs" onClick={() => void download("csv")} data-testid="latency-export-csv">Download CSV</Button>
+              <Button variant="ghost" size="xs" onClick={clearSamples}>Clear</Button>
+            </div>
           </>
         )}
       </CardContent>
